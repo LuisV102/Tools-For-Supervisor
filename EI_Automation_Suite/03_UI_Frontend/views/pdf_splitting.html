@@ -1,0 +1,54 @@
+<div class="page-header">
+  <div>
+    <div class="meta-line mono">02_Modules/mod_pdf_splitting/</div>
+    <h1 class="page-title">Tách tệp PDF</h1>
+  </div>
+  <button class="btn btn-primary" type="button" onclick="window.EI_UI?.callBackend('pdf_splitting_run', {})">
+    Bắt đầu tách
+  </button>
+</div>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="field">
+      <label for="sp-file">Tệp PDF nguồn</label>
+      <input class="input" id="sp-file" type="file" accept=".pdf" />
+    </div>
+    <div class="field">
+      <label for="sp-mode">Chế độ tách</label>
+      <select class="select" id="sp-mode">
+        <option value="every_n">Theo số trang</option>
+        <option value="ranges">Khoảng trang tùy chỉnh</option>
+        <option value="bookmark">Theo Bookmark</option>
+        <option value="excel">Theo bảng Excel</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="sp-pattern">Quy ước đặt tên</label>
+      <input class="input mono" id="sp-pattern" type="text" value="{ten_goc}_phan_{so}" />
+    </div>
+    <div class="field">
+      <label for="sp-output">Thư mục xuất kết quả</label>
+      <input class="input mono" id="sp-output" type="text" value="D:\EI_Output\Split" />
+    </div>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Tên tệp dự kiến</th>
+          <th>Phạm vi</th>
+          <th style="text-align: right;">Số trang</th>
+        </tr>
+      </thead>
+      <tbody id="sp-preview-body">
+        <tr>
+          <td colspan="3" class="meta-line" style="text-align: center; padding: 36px 16px;">
+            Chưa có danh sách tệp dự kiến.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</div>

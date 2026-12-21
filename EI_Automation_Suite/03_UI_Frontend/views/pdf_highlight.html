@@ -1,0 +1,50 @@
+<div class="page-header">
+  <div>
+    <div class="meta-line mono">02_Modules/mod_pdf_highlight/</div>
+    <h1 class="page-title">Đánh dấu PDF</h1>
+  </div>
+  <button class="btn btn-primary" type="button" onclick="window.EI_UI?.callBackend('pdf_highlight_run', {})">
+    Chạy đánh dấu
+  </button>
+</div>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="field">
+      <label for="hl-pdf-files">Tệp PDF nguồn</label>
+      <input class="input" id="hl-pdf-files" type="file" accept=".pdf" multiple />
+    </div>
+    <div class="field">
+      <label for="hl-excel">Tệp Excel từ khóa (.xlsx)</label>
+      <input class="input" id="hl-excel" type="file" accept=".xlsx,.xls,.csv" />
+    </div>
+    <div class="field">
+      <label for="hl-keywords">Từ khóa bổ sung</label>
+      <textarea class="textarea mono" id="hl-keywords" rows="3" placeholder="PT-101, FV-204, TT-305"></textarea>
+    </div>
+    <div class="field">
+      <label for="hl-output">Thư mục xuất kết quả</label>
+      <input class="input mono" id="hl-output" type="text" value="D:\EI_Output\Highlighted" />
+    </div>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Tên tệp PDF</th>
+          <th>Dung lượng</th>
+          <th>Từ khóa</th>
+          <th>Trạng thái</th>
+        </tr>
+      </thead>
+      <tbody id="hl-queue-body">
+        <tr>
+          <td colspan="4" class="meta-line" style="text-align: center; padding: 36px 16px;">
+            Chưa có tệp PDF trong hàng đợi.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</div>

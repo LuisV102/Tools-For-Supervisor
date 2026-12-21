@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Đăng nhập - EI Automation Suite</title>
+    <link rel="stylesheet" href="assets/styles.css" />
+  </head>
+  <body>
+    <div class="login-shell">
+      <aside class="login-brand-panel">
+        <div>
+          <div style="font-size: 18px; font-weight: 600;">EI Automation Suite</div>
+          <p class="meta-line" style="color: #94a3b8; margin-top: 6px;">
+            Hệ thống tự động hóa tài liệu và bản vẽ kỹ thuật nội bộ
+          </p>
+        </div>
+        <div>
+          <h1>Một giao diện thống nhất cho cả Intranet và Desktop</h1>
+          <p class="meta-line" style="color: #cbd5e1; margin-top: 16px;">
+            Chạy qua <span class="mono">run_web_server.py</span> (FastAPI/Flask) hoặc <span class="mono">run_desktop_app.py</span> (PyWebView).
+          </p>
+        </div>
+        <div class="meta-line" style="color: #94a3b8;">
+          <span class="mono">03_UI_Frontend/login.html</span> · Sẵn sàng tích hợp xác thực
+        </div>
+      </aside>
+
+      <main class="login-form-panel">
+        <div class="login-card">
+          <h2 style="margin: 0 0 8px; font-size: 24px;">Đăng nhập hệ thống</h2>
+          <p class="meta-line" style="margin: 0 0 24px;">
+            Xác thực người dùng qua <span class="mono">01_Core_System/</span>.
+          </p>
+
+          <form action="index.html" method="get">
+            <div class="field">
+              <label for="username">Tài khoản</label>
+              <input class="input" id="username" name="username" type="text" placeholder="vd: nguyen.van.a" required />
+            </div>
+            <div class="field">
+              <label for="password">Mật khẩu</label>
+              <input class="input" id="password" name="password" type="password" placeholder="Nhập mật khẩu" required />
+            </div>
+            <button class="btn btn-primary" style="width: 100%; margin-top: 8px;" type="submit">
+              Vào không gian làm việc
+            </button>
+          </form>
+        </div>
+      </main>
+    </div>
+    <script src="assets/app.js"></script>
+  </body>
+</html>

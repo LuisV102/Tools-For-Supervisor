@@ -1,0 +1,42 @@
+<div class="page-header">
+  <div>
+    <div class="meta-line mono">02_Modules/mod_server_drawing_sync/</div>
+    <h1 class="page-title">Đồng bộ bản vẽ</h1>
+  </div>
+  <button class="btn btn-primary" type="button" onclick="window.EI_UI?.callBackend('drawing_sync_scan', {})">
+    Quét chênh lệch
+  </button>
+</div>
+
+<section class="panel" style="margin-bottom: 16px;">
+  <div class="grid-2">
+    <div class="field">
+      <label for="sync-src">Đường dẫn máy chủ nguồn</label>
+      <input class="input mono" id="sync-src" type="text" value="\\FILESERVER\Engineering\Drawings" />
+    </div>
+    <div class="field">
+      <label for="sync-dst">Thư mục làm việc cục bộ</label>
+      <input class="input mono" id="sync-dst" type="text" value="D:\EI_Workspace\Drawings" />
+    </div>
+  </div>
+</section>
+
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Tên tệp bản vẽ</th>
+        <th>Cập nhật máy chủ</th>
+        <th>Cập nhật cục bộ</th>
+        <th style="text-align: right;">Hành động</th>
+      </tr>
+    </thead>
+    <tbody id="sync-result-body">
+      <tr>
+        <td colspan="4" class="meta-line" style="text-align: center; padding: 36px 16px;">
+          Chưa có kết quả đối chiếu bản vẽ.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
