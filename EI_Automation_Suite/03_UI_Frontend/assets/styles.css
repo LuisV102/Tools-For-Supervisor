@@ -125,7 +125,7 @@ body {
   z-index: 25;
   height: 100vh;
   border-right: 1px solid #1e293b;
-  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms var(--ei-ease-out);
+  transition: width 250ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 250ms var(--ei-ease-out);
 }
 
 .sidebar:hover,
@@ -162,7 +162,7 @@ body {
 }
 
 .sidebar-header-btn:hover {
-  background-color: rgba(30, 41, 59, 0.65);
+  background-color: rgba(255, 255, 255, 0.2);
 }
 
 .sidebar:hover .sidebar-header,
@@ -284,7 +284,7 @@ body {
 }
 
 .nav-btn:hover {
-  background-color: var(--ei-sidebar-hover);
+  background-color: rgba(255, 255, 255, 0.2);
   color: #ffffff;
 }
 
@@ -453,7 +453,12 @@ body {
 }
 
 .btn-secondary:hover {
-  background-color: var(--ei-surface-subtle);
+  background-color: rgba(15, 23, 42, 0.14);
+  border-color: #64748b;
+}
+
+.dark .btn-secondary:hover {
+  background-color: rgba(255, 255, 255, 0.22);
   border-color: #94a3b8;
 }
 
@@ -485,7 +490,7 @@ td {
 }
 
 tbody tr:hover {
-  background-color: #f8fafc;
+  background-color: rgba(15, 23, 42, 0.12);
 }
 
 .grid-2 {
@@ -573,7 +578,7 @@ tbody tr:hover {
 }
 
 .dark tbody tr:hover {
-  background-color: rgba(30, 41, 59, 0.5);
+  background-color: rgba(255, 255, 255, 0.18);
 }
 
 /* Circular User Avatar & Dropdown Settings Menu */
@@ -680,7 +685,12 @@ tbody tr:hover {
 
 .user-dropdown-actions button:hover,
 .user-dropdown-actions a:hover {
-  background-color: var(--ei-surface-subtle);
+  background-color: rgba(15, 23, 42, 0.12);
+}
+
+.dark .user-dropdown-actions button:hover,
+.dark .user-dropdown-actions a:hover {
+  background-color: rgba(255, 255, 255, 0.2);
 }
 
 .user-dropdown-actions .danger {

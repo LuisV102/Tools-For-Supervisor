@@ -214,7 +214,7 @@ export default function TemplateSpaceView() {
                   className={`flex w-full items-start justify-between gap-3 px-4 py-3.5 text-left transition-colors ${
                     active
                       ? 'bg-slate-900 dark:bg-blue-700 text-white'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      : 'hover:bg-slate-200/90 dark:hover:bg-white/20'
                   }`}
                 >
                   <div className="min-w-0 space-y-1">

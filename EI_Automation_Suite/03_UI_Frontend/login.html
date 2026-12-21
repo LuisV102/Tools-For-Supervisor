@@ -10,7 +10,7 @@
     <div class="login-shell">
       <aside class="login-brand-panel">
         <div>
-          <div style="font-size: 18px; font-weight: 600;">EI Automation Suite</div>
+          <div style="font-size: 18px; font-weight: 700;">EI Automation Suite</div>
           <p class="meta-line" style="color: #94a3b8; margin-top: 6px;">
             Hệ thống tự động hóa tài liệu và bản vẽ kỹ thuật nội bộ
           </p>
@@ -22,30 +22,42 @@
           </p>
         </div>
         <div class="meta-line" style="color: #94a3b8;">
-          <span class="mono">03_UI_Frontend/login.html</span> · Sẵn sàng tích hợp xác thực
+          <span class="mono">01_Core_System/</span> · Xác thực &amp; phân quyền theo vai trò
         </div>
       </aside>
 
       <main class="login-form-panel">
         <div class="login-card">
-          <h2 style="margin: 0 0 8px; font-size: 24px;">Đăng nhập hệ thống</h2>
-          <p class="meta-line" style="margin: 0 0 24px;">
-            Xác thực người dùng qua <span class="mono">01_Core_System/</span>.
+          <h2 style="margin: 0 0 8px; font-size: 24px; font-weight: 700;">Đăng nhập hệ thống</h2>
+          <p class="meta-line" style="margin: 0 0 18px;">
+            Ưu tiên đăng nhập truyền thống; đăng nhập Google để trống để tích hợp sau.
           </p>
+
+          <div class="panel" style="padding: 12px; margin-bottom: 18px;">
+            <div class="meta-line" style="font-weight: 600; margin-bottom: 6px;">Tài khoản kiểm thử</div>
+            <div class="meta-line mono">admin / admin (Quản trị viên)</div>
+            <div class="meta-line mono">guest / để trống (Khách 1)</div>
+          </div>
 
           <form action="index.html" method="get">
             <div class="field">
               <label for="username">Tài khoản</label>
-              <input class="input" id="username" name="username" type="text" placeholder="vd: nguyen.van.a" required />
+              <input class="input" id="username" name="username" type="text" placeholder="vd: admin hoặc guest" required />
             </div>
             <div class="field">
               <label for="password">Mật khẩu</label>
-              <input class="input" id="password" name="password" type="password" placeholder="Nhập mật khẩu" required />
+              <input class="input" id="password" name="password" type="password" placeholder="Nhập mật khẩu (guest để trống)" />
             </div>
             <button class="btn btn-primary" style="width: 100%; margin-top: 8px;" type="submit">
-              Vào không gian làm việc
+              Đăng nhập
             </button>
           </form>
+
+          <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--ei-border);">
+            <button class="btn btn-secondary" style="width: 100%; opacity: 0.6; cursor: not-allowed;" type="button" disabled>
+              Đăng nhập với Google (Để trống · tích hợp sau)
+            </button>
+          </div>
         </div>
       </main>
     </div>

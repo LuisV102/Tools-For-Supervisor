@@ -6,14 +6,17 @@ import {
   FolderSync,
   Highlighter,
   LayoutTemplate,
+  Lock,
   Scissors,
 } from 'lucide-react';
+import type { PermissionMap } from '../types/auth';
 import { UI_STRINGS, type LanguageCode } from '../types/preferences';
 import { MODULE_LIST, type ViewId } from '../types/ui';
 
 interface ToolsMenuProps {
   activeView: ViewId;
   language: LanguageCode;
+  permissions: PermissionMap;
   onNavigate: (view: ViewId) => void;
 }
 
@@ -27,6 +30,7 @@ const MODULE_ICONS = {
 export default function ToolsMenu({
   activeView,
   language,
+  permissions,
   onNavigate,
 }: ToolsMenuProps) {
   const t = UI_STRINGS[language];
@@ -108,7 +112,7 @@ export default function ToolsMenu({
     if (isActive) {
       return 'bg-slate-900 text-white dark:bg-slate-800 dark:text-white';
     }
-    return 'text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white';
+    return 'text-slate-700 hover:bg-slate-300/70 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white';
   }
 
   function handleSelectView(view: ViewId) {
@@ -176,6 +180,7 @@ export default function ToolsMenu({
               {MODULE_LIST.map((mod) => {
                 const Icon = MODULE_ICONS[mod.id] ?? FileStack;
                 const label = moduleLabels[mod.id] ?? mod.title;
+                const isAllowed = Boolean(permissions[mod.id]);
                 const isActive = activeView === mod.id;
                 const isHovered = hoveredId === mod.id;
                 return (
@@ -183,13 +188,15 @@ export default function ToolsMenu({
                     key={mod.id}
                     type="button"
                     role="menuitem"
-                    onMouseEnter={() => setHoveredId(mod.id)}
-                    onFocus={() => setHoveredId(mod.id)}
-                    onClick={() => handleSelectView(mod.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition-all duration-150 ${getItemFocusClasses(
-                      mod.id,
-                      isActive,
-                    )}`}
+                    disabled={!isAllowed}
+                    onMouseEnter={() => isAllowed && setHoveredId(mod.id)}
+                    onFocus={() => isAllowed && setHoveredId(mod.id)}
+                    onClick={() => isAllowed && handleSelectView(mod.id)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition-all duration-150 ${
+                      !isAllowed
+                        ? 'opacity-45 cursor-not-allowed text-slate-500 dark:text-slate-500'
+                        : getItemFocusClasses(mod.id, isActive)
+                    }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     <div className="min-w-0 flex-1">
@@ -198,16 +205,21 @@ export default function ToolsMenu({
                       </div>
                       <div
                         className={`truncate font-mono text-[10px] ${
-                          isHovered
+                          isHovered && isAllowed
                             ? 'text-slate-300 dark:text-slate-600'
                             : isActive
                               ? 'text-slate-300'
                               : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        {mod.folder}/
+                        {isAllowed
+                          ? `${mod.folder}/`
+                          : language === 'en'
+                            ? 'No access'
+                            : 'Chưa cấp quyền'}
                       </div>
                     </div>
+                    {!isAllowed && <Lock className="h-3.5 w-3.5 shrink-0" />}
                   </button>
                 );
               })}

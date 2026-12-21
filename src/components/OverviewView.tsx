@@ -1,10 +1,12 @@
-import { ArrowUpRight, FolderTree, Layers, Monitor, Server, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, FolderTree, Layers, Lock, Monitor, Server, ShieldCheck } from 'lucide-react';
+import type { PermissionMap } from '../types/auth';
 import type { LanguageCode } from '../types/preferences';
 import { MODULE_LIST, type ViewId } from '../types/ui';
 
 interface OverviewViewProps {
   runtimeMode: 'intranet' | 'desktop';
   language?: LanguageCode;
+  permissions: PermissionMap;
   onNavigate: (view: ViewId) => void;
   onOpenTree: () => void;
 }
@@ -12,6 +14,7 @@ interface OverviewViewProps {
 export default function OverviewView({
   runtimeMode,
   language = 'vi',
+  permissions,
   onNavigate,
   onOpenTree,
 }: OverviewViewProps) {
@@ -49,7 +52,7 @@ export default function OverviewView({
         <button
           type="button"
           onClick={onOpenTree}
-          className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200/90 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/20 transition-colors whitespace-nowrap shrink-0"
         >
           <FolderTree className="h-3.5 w-3.5 text-slate-600 dark:text-slate-400" />
           <span>{isEn ? 'View project tree' : 'Xem cây thư mục'}</span>
@@ -60,61 +63,75 @@ export default function OverviewView({
         aria-label={isEn ? 'Four business modules' : 'Bốn module nghiệp vụ'}
         className="grid grid-cols-1 gap-px bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 md:grid-cols-2"
       >
-        {MODULE_LIST.map((mod) => (
-          <div
-            key={mod.id}
-            className="group/card flex flex-col justify-between bg-white dark:bg-slate-900 p-6 space-y-6 transition-colors duration-150 hover:bg-slate-50/70 dark:hover:bg-slate-800/70"
-          >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-mono tabular-nums">{mod.code}</span>
-                <span className="font-mono truncate">{mod.folder}/</span>
+        {MODULE_LIST.map((mod) => {
+          const isAllowed = Boolean(permissions[mod.id]);
+          return (
+            <div
+              key={mod.id}
+              className={`group/card flex flex-col justify-between bg-white dark:bg-slate-900 p-6 space-y-6 transition-colors duration-150 ${
+                isAllowed
+                  ? 'hover:bg-slate-300/60 dark:hover:bg-white/20'
+                  : 'opacity-70'
+              }`}
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-mono tabular-nums">{mod.code}</span>
+                  <span className="font-mono truncate">{mod.folder}/</span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-semibold tracking-tight text-slate-950 dark:text-slate-100">
+                    {isEn ? mod.shortTitle : mod.title}
+                  </h2>
+                  <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                    {mod.description}
+                  </p>
+                </div>
+
+                <dl className="grid grid-cols-1 gap-2 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs sm:grid-cols-2">
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">
+                      {isEn ? 'Input' : 'Đầu vào'}
+                    </dt>
+                    <dd className="mt-0.5 text-slate-800 dark:text-slate-200">
+                      {mod.inputHint}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">
+                      {isEn ? 'Output' : 'Đầu ra'}
+                    </dt>
+                    <dd className="mt-0.5 text-slate-800 dark:text-slate-200">
+                      {mod.outputHint}
+                    </dd>
+                  </div>
+                </dl>
               </div>
 
-              <div className="space-y-1.5">
-                <h2 className="text-lg font-semibold tracking-tight text-slate-950 dark:text-slate-100">
-                  {isEn ? mod.shortTitle : mod.title}
-                </h2>
-                <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  {mod.description}
-                </p>
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="font-mono text-[12px] text-slate-500 dark:text-slate-400 truncate">
+                  {mod.htmlViewPath}
+                </span>
+                {isAllowed ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(mod.id)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>{isEn ? 'Open view' : 'Mở giao diện'}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover/card:translate-x-0.5 group-hover/card:-translate-y-0.5" />
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>{isEn ? 'Restricted' : 'Chưa cấp quyền'}</span>
+                  </span>
+                )}
               </div>
-
-              <dl className="grid grid-cols-1 gap-2 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs sm:grid-cols-2">
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">
-                    {isEn ? 'Input' : 'Đầu vào'}
-                  </dt>
-                  <dd className="mt-0.5 text-slate-800 dark:text-slate-200">
-                    {mod.inputHint}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">
-                    {isEn ? 'Output' : 'Đầu ra'}
-                  </dt>
-                  <dd className="mt-0.5 text-slate-800 dark:text-slate-200">
-                    {mod.outputHint}
-                  </dd>
-                </div>
-              </dl>
             </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="font-mono text-[12px] text-slate-500 dark:text-slate-400 truncate">
-                {mod.htmlViewPath}
-              </span>
-              <button
-                type="button"
-                onClick={() => onNavigate(mod.id)}
-                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>{isEn ? 'Open view' : 'Mở giao diện'}</span>
-                <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover/card:translate-x-0.5 group-hover/card:-translate-y-0.5" />
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </section>
 
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -145,7 +162,7 @@ export default function OverviewView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-[13px]">
-                <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <tr className="hover:bg-slate-300/60 dark:hover:bg-white/20">
                   <td className="px-5 py-3 font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     00_Docs_&amp;_Config/
                   </td>
@@ -156,7 +173,7 @@ export default function OverviewView({
                     {isEn ? 'Pending data' : 'Chờ dữ liệu'}
                   </td>
                 </tr>
-                <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <tr className="hover:bg-slate-300/60 dark:hover:bg-white/20">
                   <td className="px-5 py-3 font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     01_Core_System/
                   </td>
@@ -167,7 +184,7 @@ export default function OverviewView({
                     {isEn ? 'Pending core' : 'Chờ mã lõi'}
                   </td>
                 </tr>
-                <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <tr className="hover:bg-slate-300/60 dark:hover:bg-white/20">
                   <td className="px-5 py-3 font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     02_Modules/
                   </td>
@@ -178,7 +195,7 @@ export default function OverviewView({
                     {isEn ? 'Pending merge' : 'Chờ tích hợp'}
                   </td>
                 </tr>
-                <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <tr className="hover:bg-slate-300/60 dark:hover:bg-white/20">
                   <td className="px-5 py-3 font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     03_UI_Frontend/
                   </td>
@@ -189,7 +206,7 @@ export default function OverviewView({
                     {isEn ? 'Ready for review' : 'Sẵn sàng duyệt'}
                   </td>
                 </tr>
-                <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <tr className="hover:bg-slate-300/60 dark:hover:bg-white/20">
                   <td className="px-5 py-3 font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     04_Launchers/
                   </td>
@@ -261,13 +278,15 @@ export default function OverviewView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onNavigate('admin_config')}
-            className="w-full rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors"
-          >
-            {isEn ? 'Open settings & access' : 'Mở cấu hình & phân quyền'}
-          </button>
+          {permissions.admin_config && (
+            <button
+              type="button"
+              onClick={() => onNavigate('admin_config')}
+              className="w-full rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200/90 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-white/25 transition-colors cursor-pointer"
+            >
+              {isEn ? 'Open settings & access' : 'Mở cấu hình & phân quyền'}
+            </button>
+          )}
         </div>
       </section>
     </div>

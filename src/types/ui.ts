@@ -6,7 +6,7 @@ export type ViewId =
   | 'server_drawing_sync'
   | 'admin_config';
 
-export type AdminTab = 'rbac' | 'audit' | 'environment';
+export type AdminTab = 'rbac' | 'users' | 'audit' | 'environment';
 
 export interface ModuleDefinition {
   id: Exclude<ViewId, 'overview' | 'admin_config'>;

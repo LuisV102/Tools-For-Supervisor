@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FolderTree, LayoutGrid } from 'lucide-react';
+import { FolderTree, LayoutGrid, ShieldAlert } from 'lucide-react';
 import AdminConfigView from './components/AdminConfigView';
 import LoginView from './components/LoginView';
 import OverviewView from './components/OverviewView';
@@ -11,6 +11,19 @@ import PdfSplittingView from './components/modules/PdfSplittingView';
 import ServerDrawingSyncView from './components/modules/ServerDrawingSyncView';
 import TemplateSpaceView from './components/modules/TemplateSpaceView';
 import {
+  changePassword,
+  fetchMe,
+  logout,
+  updateProfile,
+  type AuthSessionResponse,
+} from './services/authApi';
+import {
+  DEFAULT_GUEST_PERMISSIONS,
+  canAccessView,
+  type AuthUser,
+  type PermissionMap,
+} from './types/auth';
+import {
   UI_STRINGS,
   type LanguageCode,
   type ThemeMode,
@@ -21,14 +34,6 @@ import type { ViewId } from './types/ui';
 const STORAGE_KEYS = {
   theme: 'ei_theme',
   language: 'ei_language',
-  profile: 'ei_profile',
-};
-
-const DEFAULT_PROFILE: UserProfile = {
-  username: 'ky.su.ei',
-  fullName: 'Kỹ sư EI',
-  email: 'ky.su.ei@company.local',
-  department: 'Electrical & Instrumentation',
 };
 
 function readInitialTheme(): ThemeMode {
@@ -47,27 +52,11 @@ function readInitialLanguage(): LanguageCode {
   }
 }
 
-function readInitialProfile(): UserProfile {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.profile);
-    if (!raw) return DEFAULT_PROFILE;
-    const parsed = JSON.parse(raw) as Partial<UserProfile>;
-    return {
-      username: parsed.username || DEFAULT_PROFILE.username,
-      fullName: parsed.fullName || DEFAULT_PROFILE.fullName,
-      email: parsed.email ?? DEFAULT_PROFILE.email,
-      department: parsed.department ?? DEFAULT_PROFILE.department,
-    };
-  } catch {
-    return DEFAULT_PROFILE;
-  }
-}
-
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [language, setLanguage] = useState<LanguageCode>(readInitialLanguage);
-  const [profile, setProfile] = useState<UserProfile>(readInitialProfile);
-  const [showLogin, setShowLogin] = useState<boolean>(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [permissions, setPermissions] = useState<PermissionMap>(DEFAULT_GUEST_PERMISSIONS);
   const [activeView, setActiveView] = useState<ViewId>('overview');
   const [runtimeMode, setRuntimeMode] = useState<'intranet' | 'desktop'>('intranet');
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
@@ -90,12 +79,51 @@ export default function App() {
     }
   }, [language]);
 
-  function handleUpdateProfile(next: UserProfile) {
-    setProfile(next);
+  function handleAuthenticated(session: AuthSessionResponse) {
+    setAuthUser(session.user);
+    setPermissions(session.permissions);
+    setRuntimeMode(session.runtimeMode);
+    setActiveView('overview');
+  }
+
+  async function refreshSession() {
     try {
-      localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(next));
+      const data = await fetchMe();
+      setAuthUser(data.user);
+      setPermissions(data.permissions);
+      if (!canAccessView(activeView, data.permissions)) {
+        setActiveView('overview');
+      }
     } catch {
-      // ignore storage errors
+      setAuthUser(null);
+      setPermissions(DEFAULT_GUEST_PERMISSIONS);
+    }
+  }
+
+  async function handleUpdateProfile(next: UserProfile) {
+    const res = await updateProfile({
+      fullName: next.fullName,
+      email: next.email,
+      department: next.department,
+    });
+    setAuthUser(res.user);
+  }
+
+  async function handleChangePassword(currentPassword: string, newPassword: string) {
+    const res = await changePassword({ currentPassword, newPassword });
+    setAuthUser(res.user);
+  }
+
+  async function handleLogout() {
+    await logout();
+    setAuthUser(null);
+    setPermissions(DEFAULT_GUEST_PERMISSIONS);
+    setActiveView('overview');
+  }
+
+  function handleNavigate(view: ViewId) {
+    if (canAccessView(view, permissions)) {
+      setActiveView(view);
     }
   }
 
@@ -110,34 +138,35 @@ export default function App() {
     admin_config: t.adminConfig,
   };
 
-  if (showLogin) {
+  if (!authUser) {
     return (
       <LoginView
         language={language}
-        onLogin={(username, mode) => {
-          handleUpdateProfile({
-            ...profile,
-            username,
-          });
-          setRuntimeMode(mode);
-          setShowLogin(false);
-          setActiveView('overview');
-        }}
+        onAuthenticated={handleAuthenticated}
       />
     );
   }
+
+  const allowed = canAccessView(activeView, permissions);
+  const roleLabel = language === 'en' ? authUser.roleLabelEn : authUser.roleLabelVi;
+  const profile: UserProfile = {
+    username: authUser.username,
+    fullName: authUser.fullName,
+    email: authUser.email,
+    department: authUser.department,
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex transition-colors duration-150">
       <aside
         aria-label="Left navigation ribbon"
-        className="group fixed inset-y-0 left-0 z-30 flex w-16 flex-col overflow-hidden border-r border-slate-800 bg-slate-900 text-slate-200 transition-[width,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:w-64 hover:shadow-2xl focus-within:w-64 focus-within:shadow-2xl dark:border-slate-800 dark:bg-slate-950"
+        className="group fixed inset-y-0 left-0 z-30 flex w-16 flex-col overflow-hidden border-r border-slate-800 bg-slate-900 text-slate-200 transition-[width,box-shadow] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:w-64 hover:shadow-2xl focus-within:w-64 focus-within:shadow-2xl dark:border-slate-800 dark:bg-slate-950"
       >
         <button
           type="button"
           onClick={() => setActiveView('overview')}
           title={t.appName}
-          className="flex h-16 shrink-0 items-center justify-center border-b border-slate-800 px-0 text-left transition-colors hover:bg-slate-800/70 group-hover:justify-start group-hover:px-5 group-focus-within:justify-start group-focus-within:px-5 cursor-pointer"
+          className="flex h-16 shrink-0 items-center justify-center border-b border-slate-800 px-0 text-left transition-colors hover:bg-white/20 group-hover:justify-start group-hover:px-5 group-focus-within:justify-start group-focus-within:px-5 cursor-pointer"
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-xs font-bold tracking-tight text-white group-hover:hidden group-focus-within:hidden">
             EI
@@ -156,7 +185,7 @@ export default function App() {
             className={`flex h-10 w-full items-center justify-center gap-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap group-hover:justify-start group-hover:px-3 group-focus-within:justify-start group-focus-within:px-3 cursor-pointer ${
               activeView === 'overview'
                 ? 'bg-blue-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                : 'text-slate-300 hover:bg-white/20 hover:text-white'
             }`}
           >
             <LayoutGrid className="h-[18px] w-[18px] shrink-0" />
@@ -171,7 +200,7 @@ export default function App() {
             type="button"
             onClick={() => setTreeDrawerOpen(true)}
             title={t.projectTree}
-            className="flex h-10 w-full items-center justify-center gap-3 rounded-lg text-xs font-semibold text-slate-300 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap group-hover:justify-start group-hover:px-3 group-focus-within:justify-start group-focus-within:px-3 cursor-pointer"
+            className="flex h-10 w-full items-center justify-center gap-3 rounded-lg text-xs font-semibold text-slate-300 transition-colors hover:bg-white/20 hover:text-white whitespace-nowrap group-hover:justify-start group-hover:px-3 group-focus-within:justify-start group-focus-within:px-3 cursor-pointer"
           >
             <FolderTree className="h-[18px] w-[18px] shrink-0" />
             <span className="hidden truncate group-hover:inline group-focus-within:inline">
@@ -195,56 +224,85 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <nav
-                aria-label="Top ribbon"
-                className="flex items-center gap-1"
-              >
+              <nav aria-label="Top ribbon" className="flex items-center gap-1">
                 <ToolsMenu
                   activeView={activeView}
                   language={language}
-                  onNavigate={setActiveView}
+                  permissions={permissions}
+                  onNavigate={handleNavigate}
                 />
               </nav>
               <UserMenu
                 profile={profile}
+                roleLabel={roleLabel}
+                canAccessAdmin={permissions.admin_config}
                 theme={theme}
                 language={language}
                 onChangeTheme={setTheme}
                 onChangeLanguage={setLanguage}
                 onUpdateProfile={handleUpdateProfile}
-                onOpenSettings={() => setActiveView('admin_config')}
-                onLogout={() => setShowLogin(true)}
+                onChangePassword={handleChangePassword}
+                onOpenSettings={() => handleNavigate('admin_config')}
+                onLogout={handleLogout}
               />
             </div>
           </div>
         </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
-        <div key={activeView} className="ei-view-enter">
-          {activeView === 'overview' && (
-            <OverviewView
-              runtimeMode={runtimeMode}
-              language={language}
-              onNavigate={setActiveView}
-              onOpenTree={() => setTreeDrawerOpen(true)}
-            />
-          )}
-          {activeView === 'pdf_highlight' && <PdfHighlightView />}
-          {activeView === 'pdf_splitting' && <PdfSplittingView />}
-          {activeView === 'template_space' && <TemplateSpaceView />}
-          {activeView === 'server_drawing_sync' && <ServerDrawingSyncView />}
-          {activeView === 'admin_config' && (
-            <AdminConfigView
-              runtimeMode={runtimeMode}
-              theme={theme}
-              language={language}
-              onChangeRuntimeMode={setRuntimeMode}
-              onChangeTheme={setTheme}
-              onChangeLanguage={setLanguage}
-            />
-          )}
-        </div>
-      </main>
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+          <div key={activeView} className="ei-view-enter">
+            {!allowed ? (
+              <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
+                <ShieldAlert className="mx-auto h-8 w-8 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-base font-semibold text-slate-950 dark:text-slate-100">
+                  {language === 'en'
+                    ? 'Access restricted'
+                    : 'Không đủ quyền truy cập'}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  {language === 'en'
+                    ? 'Your current role does not have permission to open this section.'
+                    : 'Vai trò hiện tại của tài khoản chưa được cấp quyền mở mục này.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('overview')}
+                  className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 cursor-pointer"
+                >
+                  {language === 'en' ? 'Back to overview' : 'Về trang Tổng quan'}
+                </button>
+              </div>
+            ) : (
+              <>
+                {activeView === 'overview' && (
+                  <OverviewView
+                    runtimeMode={runtimeMode}
+                    language={language}
+                    permissions={permissions}
+                    onNavigate={handleNavigate}
+                    onOpenTree={() => setTreeDrawerOpen(true)}
+                  />
+                )}
+                {activeView === 'pdf_highlight' && <PdfHighlightView />}
+                {activeView === 'pdf_splitting' && <PdfSplittingView />}
+                {activeView === 'template_space' && <TemplateSpaceView />}
+                {activeView === 'server_drawing_sync' && <ServerDrawingSyncView />}
+                {activeView === 'admin_config' && (
+                  <AdminConfigView
+                    currentUsername={authUser.username}
+                    runtimeMode={runtimeMode}
+                    theme={theme}
+                    language={language}
+                    onChangeRuntimeMode={setRuntimeMode}
+                    onChangeTheme={setTheme}
+                    onChangeLanguage={setLanguage}
+                    onPermissionsChanged={refreshSession}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        </main>
       </div>
 
       <TreeDrawer

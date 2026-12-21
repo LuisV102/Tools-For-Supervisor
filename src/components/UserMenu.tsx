@@ -20,11 +20,14 @@ import {
 
 interface UserMenuProps {
   profile: UserProfile;
+  roleLabel: string;
+  canAccessAdmin: boolean;
   theme: ThemeMode;
   language: LanguageCode;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeLanguage: (lang: LanguageCode) => void;
-  onUpdateProfile: (profile: UserProfile) => void;
+  onUpdateProfile: (profile: UserProfile) => Promise<void>;
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onOpenSettings: () => void;
   onLogout: () => void;
 }
@@ -33,11 +36,14 @@ type ModalMode = null | 'profile' | 'password';
 
 export default function UserMenu({
   profile,
+  roleLabel,
+  canAccessAdmin,
   theme,
   language,
   onChangeTheme,
   onChangeLanguage,
   onUpdateProfile,
+  onChangePassword,
   onOpenSettings,
   onLogout,
 }: UserMenuProps) {
@@ -92,20 +98,30 @@ export default function UserMenu({
     setModalMode(mode);
   }
 
-  function handleSaveProfile(e: FormEvent) {
+  async function handleSaveProfile(e: FormEvent) {
     e.preventDefault();
-    onUpdateProfile({
-      ...profile,
-      fullName: fullName.trim() || profile.username,
-      email: email.trim(),
-      department: department.trim(),
-    });
-    setFeedback({ type: 'ok', text: t.profileSaved });
+    try {
+      await onUpdateProfile({
+        ...profile,
+        fullName: fullName.trim() || profile.username,
+        email: email.trim(),
+        department: department.trim(),
+      });
+      setFeedback({
+        type: 'ok',
+        text: language === 'en' ? 'Profile updated.' : 'Đã cập nhật thông tin tài khoản.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Cập nhật thất bại.',
+      });
+    }
   }
 
-  function handleSavePassword(e: FormEvent) {
+  async function handleSavePassword(e: FormEvent) {
     e.preventDefault();
-    if (!currentPassword || !newPassword || !confirmPassword) {
+    if (!newPassword || !confirmPassword) {
       setFeedback({ type: 'err', text: t.passwordRequired });
       return;
     }
@@ -117,10 +133,21 @@ export default function UserMenu({
       setFeedback({ type: 'err', text: t.passwordMismatch });
       return;
     }
-    setFeedback({ type: 'ok', text: t.passwordSaved });
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
+    try {
+      await onChangePassword(currentPassword, newPassword);
+      setFeedback({
+        type: 'ok',
+        text: language === 'en' ? 'Password updated successfully.' : 'Đã đổi mật khẩu thành công.',
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Đổi mật khẩu thất bại.',
+      });
+    }
   }
 
   const initials = getUserInitials(profile);
@@ -155,6 +182,9 @@ export default function UserMenu({
                 </div>
                 <div className="truncate text-xs text-slate-500 dark:text-slate-400">
                   {profile.email || profile.username}
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                  {roleLabel} · <span className="font-mono">{profile.username}</span>
                 </div>
               </div>
             </div>
@@ -232,7 +262,7 @@ export default function UserMenu({
                 type="button"
                 role="menuitem"
                 onClick={() => openModal('profile')}
-                className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
+                className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-200/90 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white transition-colors"
               >
                 <UserCog className="h-4 w-4 text-slate-500 dark:text-slate-400" />
                 <span>{t.editProfile}</span>
@@ -241,23 +271,25 @@ export default function UserMenu({
                 type="button"
                 role="menuitem"
                 onClick={() => openModal('password')}
-                className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
+                className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-200/90 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white transition-colors"
               >
                 <KeyRound className="h-4 w-4 text-slate-500 dark:text-slate-400" />
                 <span>{t.changePassword}</span>
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenSettings();
-                }}
-                className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition-colors"
-              >
-                <Settings className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                <span>{t.systemSettings}</span>
-              </button>
+              {canAccessAdmin && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-200/90 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white transition-colors"
+                >
+                  <Settings className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                  <span>{t.systemSettings}</span>
+                </button>
+              )}
             </div>
 
             <div className="border-t border-slate-200 py-1.5 dark:border-slate-800">
@@ -299,7 +331,7 @@ export default function UserMenu({
                 type="button"
                 onClick={() => setModalMode(null)}
                 aria-label={t.closeMenu}
-                className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                className="rounded p-1 text-slate-500 hover:bg-slate-300/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/20 dark:hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -357,7 +389,7 @@ export default function UserMenu({
                   <button
                     type="button"
                     onClick={() => setModalMode(null)}
-                    className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200/90 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-white/25"
                   >
                     {t.cancel}
                   </button>
@@ -421,7 +453,7 @@ export default function UserMenu({
                   <button
                     type="button"
                     onClick={() => setModalMode(null)}
-                    className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200/90 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-white/25"
                   >
                     {t.cancel}
                   </button>
