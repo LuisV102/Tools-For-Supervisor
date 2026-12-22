@@ -1,22 +1,44 @@
 <div class="page-header">
   <div>
-    <div class="meta-line mono">02_Modules/mod_server_drawing_sync/</div>
-    <h1 class="page-title">Đồng bộ bản vẽ</h1>
+    <div class="meta-line mono">02_Modules/mod_server_drawing_sync/ · MAX_PATH 260+ · Regex Rev01/Rev10</div>
+    <h1 class="page-title">Cập nhật &amp; Đồng bộ bản vẽ</h1>
   </div>
-  <button class="btn btn-primary" type="button" onclick="window.EI_UI?.callBackend('drawing_sync_scan', {})">
-    Quét chênh lệch
-  </button>
+  <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+    <button class="btn btn-secondary" type="button" onclick="window.EI_UI?.callBackend('drawing_sync_analyze', {})">
+      Phân tích quy tắc tên
+    </button>
+    <button class="btn btn-secondary" type="button" onclick="window.EI_UI?.callBackend('drawing_sync_export_excel', {})">
+      Xuất Excel (.xlsx)
+    </button>
+    <button class="btn btn-primary" type="button" onclick="window.EI_UI?.callBackend('drawing_sync_scan', {})">
+      Quét chỉ mục một lượt
+    </button>
+  </div>
 </div>
 
 <section class="panel" style="margin-bottom: 16px;">
   <div class="grid-2">
     <div class="field">
-      <label for="sync-src">Đường dẫn máy chủ nguồn</label>
-      <input class="input mono" id="sync-src" type="text" value="\\FILESERVER\Engineering\Drawings" />
+      <label for="sync-src">Đường dẫn máy chủ nguồn (tự động xử lý \\?\ khi &gt;260 ký tự)</label>
+      <input class="input mono" id="sync-src" type="text" value="U:\02. ELE" />
     </div>
     <div class="field">
-      <label for="sync-dst">Thư mục làm việc cục bộ</label>
-      <input class="input mono" id="sync-dst" type="text" value="D:\EI_Workspace\Drawings" />
+      <label for="sync-dst">Thư mục Export đích</label>
+      <input class="input mono" id="sync-dst" type="text" value="D:\Tambui\7_Project\Formosa\Export_ELE" />
+    </div>
+  </div>
+  <div class="grid-2" style="margin-top: 12px;">
+    <div class="field">
+      <label for="sync-discipline">Bộ môn (ELE / INS / thêm mới)</label>
+      <input class="input mono" id="sync-discipline" type="text" value="ELE" />
+    </div>
+    <div class="field">
+      <label for="sync-conflict">Chế độ xử lý trùng tên khi Export</label>
+      <select class="input" id="sync-conflict">
+        <option value="safe_rename">Đổi tên an toàn (gắn mã bản vẽ)</option>
+        <option value="report_only">Chỉ báo cáo xung đột</option>
+        <option value="overwrite">Ghi đè</option>
+      </select>
     </div>
   </div>
 </section>
@@ -25,16 +47,16 @@
   <table>
     <thead>
       <tr>
-        <th>Tên tệp bản vẽ</th>
-        <th>Cập nhật máy chủ</th>
-        <th>Cập nhật cục bộ</th>
+        <th>Mã / Tên bản vẽ (Folder)</th>
+        <th>Trạng thái</th>
+        <th>Rev mới nhất</th>
         <th style="text-align: right;">Hành động</th>
       </tr>
     </thead>
     <tbody id="sync-result-body">
       <tr>
         <td colspan="4" class="meta-line" style="text-align: center; padding: 36px 16px;">
-          Chưa có kết quả đối chiếu bản vẽ.
+          Sẵn sàng kết nối lõi Python (<code>mod_server_drawing_sync</code>) qua REST API hoặc PyWebView.
         </td>
       </tr>
     </tbody>

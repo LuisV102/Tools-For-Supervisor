@@ -115,10 +115,13 @@ export default function App() {
   }
 
   async function handleLogout() {
-    await logout();
-    setAuthUser(null);
-    setPermissions(DEFAULT_GUEST_PERMISSIONS);
-    setActiveView('overview');
+    try {
+      await logout();
+    } finally {
+      setAuthUser(null);
+      setPermissions(DEFAULT_GUEST_PERMISSIONS);
+      setActiveView('overview');
+    }
   }
 
   function handleNavigate(view: ViewId) {
@@ -286,7 +289,9 @@ export default function App() {
                 {activeView === 'pdf_highlight' && <PdfHighlightView />}
                 {activeView === 'pdf_splitting' && <PdfSplittingView />}
                 {activeView === 'template_space' && <TemplateSpaceView />}
-                {activeView === 'server_drawing_sync' && <ServerDrawingSyncView />}
+                {activeView === 'server_drawing_sync' && (
+                  <ServerDrawingSyncView language={language} />
+                )}
                 {activeView === 'admin_config' && (
                   <AdminConfigView
                     currentUsername={authUser.username}

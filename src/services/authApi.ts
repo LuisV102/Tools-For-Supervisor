@@ -82,6 +82,8 @@ export async function logout(): Promise<void> {
     if (memoryToken) {
       await apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
     }
+  } catch {
+    // Session may already be expired or cleared after a server restart; proceed with local sign-out.
   } finally {
     setSessionToken(null);
   }

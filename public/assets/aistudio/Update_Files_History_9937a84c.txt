@@ -1,0 +1,911 @@
+' =========================================================================
+' GLOBAL CELLS
+' =========================================================================
+Public Const MAP_REV01 As String = "C2"
+Public Const MAP_REV02 As String = "G2"
+Public Const MAP_REV03 As String = "K2"
+Public Const MAP_REV04 As String = "O2"
+Public Const MAP_REV05 As String = "S2"
+Public Const MAP_REV06 As String = "W2"
+Public Const MAP_REV07 As String = "AA2"
+Public Const MAP_REV08 As String = "AE2"
+Public Const MAP_REV09 As String = "AI2"
+Public Const MAP_REV10 As String = "AM2"
+
+Function GetRevAddress(revName As String) As String
+    Select Case UCase(revName)
+        Case "REV01", "REV1": GetRevAddress = MAP_REV01
+        Case "REV02", "REV2": GetRevAddress = MAP_REV02
+        Case "REV03", "REV3": GetRevAddress = MAP_REV03
+        Case "REV04", "REV4": GetRevAddress = MAP_REV04
+        Case "REV05", "REV5": GetRevAddress = MAP_REV05
+        Case "REV06", "REV6": GetRevAddress = MAP_REV06
+        Case "REV07", "REV7": GetRevAddress = MAP_REV07
+        Case "REV08", "REV8": GetRevAddress = MAP_REV08
+        Case "REV09", "REV9": GetRevAddress = MAP_REV09
+        Case "REV10": GetRevAddress = MAP_REV10
+        Case Else: GetRevAddress = ""
+    End Select
+End Function
+' =========================================================================
+
+Sub UpdateDrawingHistory_V31_FormatV2()
+    Dim fso As Object, wsConfig As Worksheet, wsTarget As Worksheet
+    Dim i As Long, j As Long, k As Long
+    Dim folderPath As String, fileExt As String
+    Dim dwgName As String, revName As String, baseColStr As String
+    Dim baseColNum As Integer, lastRow As Long
+    Dim filesUpdated As Integer
+    Dim reportMsg As String, fileList As Collection, fl As Object
+
+    ' Tang toc do he thong
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+    Application.EnableEvents = False
+    On Error GoTo ErrorHandler
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    Set wsConfig = ThisWorkbook.Sheets("Config_Files_Updating_V2") ' Dùng Format V2
+    
+    If wsConfig Is Nothing Then
+        MsgBox "Không tìm th?y Sheet 'Config_Files_Updating_V2'!", vbCritical
+        GoTo Cleanup
+    End If
+    
+    reportMsg = "KET QUA CAP NHAT:" & vbCrLf & "-----------------------" & vbCrLf
+    filesUpdated = 0
+
+    ' =========================================================================
+    ' 1. DOC BANG LUAT (RULES) THEO C?U TRÚC R? CÂY (FORMAT V2)
+    ' =========================================================================
+    Dim eleInc As Collection, eleExc As Collection, eleMust As Collection
+    Dim insInc As Collection, insExc As Collection, insMust As Collection
+    Set eleInc = New Collection: Set eleExc = New Collection: Set eleMust = New Collection
+    Set insInc = New Collection: Set insExc = New Collection: Set insMust = New Collection
+
+    Dim rPat As Long, patVal As String, colIdx As Integer
+    
+    ' --- Ð?c Cây nhánh ELE (C?t B, C, D) & Name Files (C?t E) ---
+    For rPat = 3 To 50
+        ' C?p 1, 2, 3 (C?t B, C, D)
+        For colIdx = 2 To 4
+            patVal = Trim(wsConfig.Cells(rPat, colIdx).Value)
+            If patVal <> "" Then
+                If Left(patVal, 2) = "<>" Then
+                    eleExc.Add Trim(Mid(patVal, 3)) ' Ðua vào S? den
+                Else
+                    eleInc.Add patVal ' Nhánh di?u ki?n m? r?ng
+                End If
+            End If
+        Next colIdx
+        
+        ' Name Files (C?t E - Ðóng vai trò nhu C?t A cu)
+        patVal = Trim(wsConfig.Cells(rPat, 5).Value)
+        If patVal <> "" Then
+            If Left(patVal, 2) = "<>" Then
+                eleExc.Add Trim(Mid(patVal, 3))
+            Else
+                eleMust.Add patVal ' Nhánh b?t bu?c
+            End If
+        End If
+    Next rPat
+
+    ' --- Ð?c Cây nhánh INS (C?t I, J, K) & Name Files (C?t L) ---
+    For rPat = 3 To 50
+        For colIdx = 9 To 11
+            patVal = Trim(wsConfig.Cells(rPat, colIdx).Value)
+            If patVal <> "" Then
+                If Left(patVal, 2) = "<>" Then
+                    insExc.Add Trim(Mid(patVal, 3))
+                Else
+                    insInc.Add patVal
+                End If
+            End If
+        Next colIdx
+        
+        patVal = Trim(wsConfig.Cells(rPat, 12).Value)
+        If patVal <> "" Then
+            If Left(patVal, 2) = "<>" Then
+                insExc.Add Trim(Mid(patVal, 3))
+            Else
+                insMust.Add patVal
+            End If
+        End If
+    Next rPat
+
+    ' =========================================================================
+    ' 2. QUET DU LIEU T? CÁC ÐU?NG D?N LINK (C?t A và C?t H)
+    ' =========================================================================
+    Dim folderPaths As New Collection
+    Dim deptFlags As New Collection
+    
+    ' L?y Link ELE (C?t A)
+    For rPat = 3 To 50
+        folderPath = Trim(wsConfig.Cells(rPat, 1).Value)
+        If folderPath <> "" Then
+            folderPaths.Add folderPath
+            deptFlags.Add "ELE"
+        End If
+    Next rPat
+    
+    ' L?y Link INS (C?t H)
+    For rPat = 3 To 50
+        folderPath = Trim(wsConfig.Cells(rPat, 8).Value)
+        If folderPath <> "" Then
+            folderPaths.Add folderPath
+            deptFlags.Add "INS"
+        End If
+    Next rPat
+
+    ' =========================================================================
+    ' 3. TH?C THI LOGIC X? LÝ (GI? NGUYÊN 100% C?A V31)
+    ' =========================================================================
+    Dim fIdx As Integer
+    For fIdx = 1 To folderPaths.Count
+        folderPath = folderPaths(fIdx)
+        Dim currentDept As String: currentDept = deptFlags(fIdx)
+        
+        Dim curInc As Collection, curExc As Collection, curMust As Collection
+        
+        If currentDept = "ELE" Then
+            Set wsTarget = ThisWorkbook.Sheets("Files_ELE_Updating")
+            Set curInc = eleInc: Set curExc = eleExc: Set curMust = eleMust
+            fileExt = LCase(Trim(wsConfig.Range("F3").Value)): If fileExt = "" Then fileExt = "pdf"
+        Else
+            Set wsTarget = ThisWorkbook.Sheets("Files_INS_Updating")
+            Set curInc = insInc: Set curExc = insExc: Set curMust = insMust
+            fileExt = LCase(Trim(wsConfig.Range("M3").Value)): If fileExt = "" Then fileExt = "pdf"
+        End If
+
+        If Not wsTarget Is Nothing Then
+            If fso.FolderExists(folderPath) Then
+                lastRow = wsTarget.Cells(wsTarget.Rows.Count, "B").End(xlUp).Row
+
+                For i = 2 To lastRow
+                    dwgName = Trim(wsTarget.Cells(i, "B").Value)
+                    If dwgName <> "" Then
+
+                        ' =================================================================
+                        ' [TU V26] Trich xuat ma so ban ve duy nhat (VD "DWG00021")
+                        ' =================================================================
+                        Dim dwgCode As String
+                        dwgCode = ExtractDwgCode(dwgName)
+
+                        Dim targetDwgFolder As Object
+                        Dim folderFound As Boolean
+                        folderFound = False
+
+                        Dim directPath As String
+                        directPath = folderPath & "\" & dwgName
+                        If fso.FolderExists(directPath) Then
+                            Set targetDwgFolder = fso.GetFolder(directPath)
+                            folderFound = True
+                        Else
+                            ' [TU V26] Tim de quy KHONG GIOI HAN CAP DO, uu tien so khop
+                            Set targetDwgFolder = FindMatchingSubfolder(fso.GetFolder(folderPath), dwgName, dwgCode)
+                            folderFound = Not (targetDwgFolder Is Nothing)
+                        End If
+
+                        If folderFound Then
+                            ' =================================================================
+                            ' [TU V26] Tim TAT CA cac folder co ten chua "IFC" o BAT KY cap do
+                            ' =================================================================
+                            Dim ifcFolders As Collection
+                            Set ifcFolders = New Collection
+                            Call FindAllFoldersByKeyword(targetDwgFolder, "IFC", ifcFolders)
+
+                            If ifcFolders.Count > 0 Then
+                                Dim ifcFld As Object
+                                Set fileList = New Collection
+                                For Each ifcFld In ifcFolders
+                                    ' [TU V30] Van giu danh sach DEN (curExc) de loai bo cac folder cam
+                                    Call GetFilesRecursive(ifcFld, fileExt, fileList, curExc)
+                                Next ifcFld
+
+                                For Each fl In fileList
+                                    If Left(fl.Name, 2) <> "~$" Then
+                                        Dim upperName As String, upperPath As String
+                                        upperName = UCase(fl.Name)
+                                        upperPath = UCase(fl.Path)
+
+                                        Dim isValidFile As Boolean
+                                        isValidFile = False
+
+                                        ' =========================================================
+                                        ' [FIX - CHONG GAN NHAM BAN VE]
+                                        ' File tim duoc BAT BUOC phai chua dung ma so ban ve
+                                        ' (dwgCode) cua DONG dang xu ly, du co khop Name Files /
+                                        ' wildcard / du phong an toan hay khong. Muc dich: khi
+                                        ' nhieu ban ve dung chung 1 thu muc IFC, tranh viec file
+                                        ' cua ban ve A bi gan nham vao dong cua ban ve B.
+                                        ' =========================================================
+                                        Dim belongsToThisDwg As Boolean
+                                        belongsToThisDwg = True
+                                        If dwgCode <> "" Then
+                                            belongsToThisDwg = (InStr(1, CleanText(upperName), dwgCode, vbTextCompare) > 0) Or _
+                                                                (InStr(1, CleanText(upperPath), dwgCode, vbTextCompare) > 0)
+                                        End If
+
+                                        If belongsToThisDwg Then
+                                            ' =========================================================
+                                            ' [TU V30] 3 lop kiem tra file hop le - GIU NGUYEN LOGIC
+                                            ' =========================================================
+                                            ' 1. Cot Name Files: Bat buoc chua tu khoa (Thay cho colA_MustHave)
+                                            If curMust.Count = 0 Then
+                                                isValidFile = True ' Khong nhap gi -> Bo qua dieu kien nay
+                                            Else
+                                                Dim mPat As Variant
+                                                For Each mPat In curMust
+                                                    If InStr(1, CleanText(upperName), CleanText(CStr(mPat))) > 0 Then
+                                                        isValidFile = True
+                                                        Exit For
+                                                    End If
+                                                Next mPat
+                                            End If
+
+                                            ' 2. Khop wildcard tu re cay Cap 1, 2, 3 (curInc)
+                                            Dim iPat As Variant
+                                            If Not isValidFile Then
+                                                For Each iPat In curInc
+                                                    If upperPath Like "*" & UCase(iPat) & "*" Or upperName Like "*" & UCase(iPat) & "*" Then
+                                                        isValidFile = True
+                                                        Exit For
+                                                    End If
+                                                Next iPat
+                                            End If
+
+                                            ' 3. Du phong an toan: vot cac ban ve Revision thong thuong
+                                            If Not isValidFile Then
+                                                If InStr(1, upperName, "REV") > 0 Or InStr(1, upperName, "RLM") > 0 Or InStr(1, upperName, "DWG") > 0 Then
+                                                    isValidFile = True
+                                                End If
+                                            End If
+                                        End If
+                                        
+                                        If isValidFile Then
+                                            Dim cleanPath As String
+                                            cleanPath = CleanText(fl.Path)
+
+                                            Dim isUpRev As Boolean
+                                            isUpRev = False
+                                            If InStr(1, upperName, "UPREV") > 0 Or InStr(1, upperName, "UP-REV") > 0 Or InStr(1, upperName, "UP_REV") > 0 Or InStr(1, upperName, "UP REV") > 0 Then
+                                                isUpRev = True
+                                            ElseIf InStr(1, upperPath, "UPREV") > 0 Or InStr(1, upperPath, "UP-REV") > 0 Or InStr(1, upperPath, "UP_REV") > 0 Then
+                                                isUpRev = True
+                                            End If
+
+                                            ' VÒNG L?P ÁNH X? TO? Ð? T? BI?N TOÀN C?C
+                                            Dim arrRevs As Variant, rIdx As Integer
+                                            arrRevs = Array("REV01", "REV02", "REV03", "REV04", "REV05", "REV06", "REV07", "REV08", "REV09", "REV10")
+                                            
+                                            For rIdx = LBound(arrRevs) To UBound(arrRevs)
+                                                revName = arrRevs(rIdx)
+                                                Dim cleanRev As String, cleanRevNoZero As String
+                                                cleanRev = CleanText(revName)
+                                                cleanRevNoZero = "REV" & CInt(Replace(revName, "REV", ""))
+
+                                                If InStr(1, cleanPath, cleanRev, vbTextCompare) > 0 Or _
+                                                   (cleanRevNoZero <> "" And InStr(1, cleanPath, cleanRevNoZero, vbTextCompare) > 0) Then
+
+                                                    baseColStr = GetRevAddress(CStr(revName))
+                                                    If baseColStr <> "" Then
+                                                        baseColNum = wsTarget.Range(baseColStr).Column
+
+                                                        Dim finalPath As String, driveLetter As String
+                                                        finalPath = fl.Path
+                                                        driveLetter = fso.GetDriveName(finalPath)
+                                                        On Error Resume Next
+                                                        If fso.Drives(driveLetter).DriveType = 3 Then
+                                                            finalPath = fso.Drives(driveLetter).ShareName & Mid(finalPath, 3)
+                                                        End If
+                                                        On Error GoTo 0
+
+                                                        Dim targetCol As Integer
+                                                        targetCol = baseColNum
+                                                        Dim foundNumberedMatch As Boolean
+                                                        foundNumberedMatch = False
+
+                                                        ' Dinh tuyen cho ban Up-Rev
+                                                        If isUpRev Then
+                                                            targetCol = baseColNum + 3
+                                                            foundNumberedMatch = True
+                                                        Else
+                                                            For k = baseColNum + 3 To baseColNum + 1 Step -1
+                                                                Dim headerText As String
+                                                                headerText = Trim(wsTarget.Cells(1, k).Value)
+                                                                If headerText <> "" Then
+                                                                    Dim arrSplit() As String
+                                                                    arrSplit = Split(headerText, "_")
+                                                                    If UBound(arrSplit) >= 1 Then
+                                                                        Dim rawSuffix As String
+                                                                        rawSuffix = arrSplit(UBound(arrSplit))
+
+                                                                        Dim cText As String, cNum As String
+                                                                        cText = "": cNum = ""
+                                                                        Dim charIdx As Integer
+                                                                        For charIdx = 1 To Len(rawSuffix)
+                                                                            If IsNumeric(Mid(rawSuffix, charIdx, 1)) Then
+                                                                                cNum = cNum & Mid(rawSuffix, charIdx, 1)
+                                                                            Else
+                                                                                cText = cText & Mid(rawSuffix, charIdx, 1)
+                                                                            End If
+                                                                        Next charIdx
+                                                                        cText = CleanText(cText)
+
+                                                                        Dim bases As Variant, b As Variant
+                                                                        If cText = "RLMU" Or cText = "RLMK" Then
+                                                                            bases = Array("RLMU", "RLMK")
+                                                                        Else
+                                                                            bases = Array(cText)
+                                                                        End If
+
+                                                                        Dim matchFound As Boolean
+                                                                        matchFound = False
+                                                                        For Each b In bases
+                                                                            If cNum <> "" Then
+                                                                                If InStr(1, cleanPath, b & cNum, vbTextCompare) > 0 Or InStr(1, cleanPath, b & CInt(cNum), vbTextCompare) > 0 Then
+                                                                                    matchFound = True: Exit For
+                                                                                End If
+                                                                            Else
+                                                                                If InStr(1, cleanPath, b, vbTextCompare) > 0 Then
+                                                                                    matchFound = True: Exit For
+                                                                                End If
+                                                                            End If
+                                                                        Next b
+
+                                                                        If matchFound Then
+                                                                            targetCol = k
+                                                                            foundNumberedMatch = True
+                                                                            Exit For
+                                                                        End If
+                                                                    End If
+                                                                End If
+                                                            Next k
+                                                        End If
+
+                                                        ' =================================================================
+                                                        ' [TU V26 - DA KIEM CHUNG KHONG LOI] Dinh tuyen file thuong
+                                                        ' =================================================================
+                                                        If Not foundNumberedMatch Then
+                                                            If InStr(1, cleanPath, "RLMU", vbTextCompare) > 0 Or InStr(1, cleanPath, "RLMK", vbTextCompare) > 0 Then
+                                                                targetCol = baseColNum + 1
+                                                            End If
+                                                        End If
+
+                                                        Dim fileDateStr As String
+                                                        fileDateStr = Format(fl.DateLastModified, "dd-mm-yy")
+                                                        Dim existingComment As String
+                                                        existingComment = ""
+                                                        On Error Resume Next
+                                                        existingComment = wsTarget.Cells(i, targetCol).Comment.Text
+                                                        On Error GoTo 0
+
+                                                        Dim shouldUpdate As Boolean
+                                                        shouldUpdate = False
+
+                                                        If existingComment <> finalPath Or wsTarget.Cells(i, targetCol).Text <> fileDateStr Then
+                                                            shouldUpdate = True
+                                                        End If
+
+                                                        ' Bao ve dac quyen: Khong cho file thuong ghi de len File UpRev da co
+                                                        If shouldUpdate And Not isUpRev Then
+                                                            If InStr(1, UCase(existingComment), "UPREV") > 0 Or InStr(1, UCase(existingComment), "UP-REV") > 0 Or InStr(1, UCase(existingComment), "UP_REV") > 0 Then
+                                                                shouldUpdate = False
+                                                            End If
+                                                        End If
+
+                                                        If shouldUpdate Then
+                                                            wsTarget.Cells(i, targetCol).Value = fileDateStr
+                                                            wsTarget.Cells(i, targetCol).Font.Color = vbBlack
+                                                            wsTarget.Cells(i, targetCol).Font.Underline = xlUnderlineStyleNone
+                                                            wsTarget.Cells(i, targetCol).HorizontalAlignment = xlCenter
+
+                                                            On Error Resume Next
+                                                            wsTarget.Cells(i, targetCol).ClearComments
+                                                            On Error GoTo 0
+                                                            wsTarget.Cells(i, targetCol).AddComment Text:=finalPath
+
+                                                            filesUpdated = filesUpdated + 1
+                                                        End If
+                                                        Exit For
+                                                    End If
+                                                End If
+                                            Next rIdx
+                                        End If
+                                    End If
+                                Next fl
+                            End If
+                        End If
+                    End If
+                Next i
+                reportMsg = reportMsg & "- Quet o: " & folderPath & vbCrLf & "  -> Da xu ly va cap nhat: " & filesUpdated & " file." & vbCrLf
+                filesUpdated = 0
+            Else
+                reportMsg = reportMsg & "- " & folderPath & ": KHONG TRUY CAP DUOC." & vbCrLf
+            End If
+        End If
+    Next fIdx
+
+    ' BUOC TO MAU HIGHLIGHT (khong doi)
+    Dim sheetNames As Variant, sName As Variant, ws As Worksheet
+    sheetNames = Array("Files_ELE_Updating", "Files_INS_Updating")
+    For Each sName In sheetNames
+        On Error Resume Next
+        Set ws = ThisWorkbook.Sheets(sName)
+        On Error GoTo 0
+        If Not ws Is Nothing Then
+            Dim maxRow As Long, r As Long, c As Long
+            maxRow = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+            For r = 2 To maxRow
+                Dim latestFound As Boolean
+                latestFound = False
+                Dim maxCol As Long
+                maxCol = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
+                For c = maxCol To 3 Step -1
+                    If ws.Cells(r, c).Value <> "" And Not ws.Cells(r, c).Comment Is Nothing Then
+                        ws.Cells(r, c).Interior.ColorIndex = xlNone
+                        If Not latestFound Then
+                            ws.Cells(r, c).Interior.Color = vbYellow
+                            latestFound = True
+                        Else
+                            ws.Cells(r, c).Interior.Color = RGB(146, 208, 80)
+                        End If
+                    End If
+                Next c
+            Next r
+        End If
+    Next sName
+
+    MsgBox reportMsg, vbInformation, "Hoan tat kiem tra"
+
+Cleanup:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    Exit Sub
+    
+ErrorHandler:
+    If Err.Number <> 0 Then MsgBox "Loi thu " & Err.Number & " o dong ban ve so " & i & ": " & Err.Description, vbCritical, "Co loi xay ra"
+    Resume Cleanup
+End Sub
+
+
+'=========================================================================================
+' [TU V26] CÁC HÀM X? LÝ (GI? NGUYÊN 100% C?A B?N - KHÔNG S?A LOGIC)
+'=========================================================================================
+Function FindMatchingSubfolder(parentFolder As Object, searchName As String, searchCode As String) As Object
+    Dim subFld As Object, foundFld As Object
+    If searchCode <> "" Then
+        For Each subFld In parentFolder.SubFolders
+            If InStr(1, CleanText(subFld.Name), searchCode, vbTextCompare) > 0 Then
+                Set FindMatchingSubfolder = subFld
+                Exit Function
+            End If
+        Next subFld
+        For Each subFld In parentFolder.SubFolders
+            Set foundFld = FindMatchingSubfolder(subFld, searchName, searchCode)
+            If Not foundFld Is Nothing Then
+                Set FindMatchingSubfolder = foundFld
+                Exit Function
+            End If
+        Next subFld
+        Set FindMatchingSubfolder = Nothing
+        Exit Function
+    End If
+    Dim cleanSearch As String
+    cleanSearch = CleanText(searchName)
+    For Each subFld In parentFolder.SubFolders
+        If InStr(1, CleanText(subFld.Name), cleanSearch, vbTextCompare) > 0 Or _
+           InStr(1, cleanSearch, CleanText(subFld.Name), vbTextCompare) > 0 Then
+            Set FindMatchingSubfolder = subFld
+            Exit Function
+        End If
+    Next subFld
+    For Each subFld In parentFolder.SubFolders
+        Set foundFld = FindMatchingSubfolder(subFld, searchName, searchCode)
+        If Not foundFld Is Nothing Then
+            Set FindMatchingSubfolder = foundFld
+            Exit Function
+        End If
+    Next subFld
+    Set FindMatchingSubfolder = Nothing
+End Function
+
+Sub FindAllFoldersByKeyword(parentFolder As Object, keyword As String, ByRef colFolders As Collection)
+    Dim subFld As Object
+    For Each subFld In parentFolder.SubFolders
+        If InStr(1, subFld.Name, keyword, vbTextCompare) > 0 Then
+            colFolders.Add subFld
+        Else
+            Call FindAllFoldersByKeyword(subFld, keyword, colFolders)
+        End If
+    Next subFld
+End Sub
+
+Function ExtractDwgCode(ByVal fullName As String) As String
+    Dim cleanFull As String
+    cleanFull = CleanText(fullName)
+    Dim posDWG As Long
+    posDWG = InStr(1, cleanFull, "DWG", vbTextCompare)
+    If posDWG = 0 Then
+        ExtractDwgCode = ""
+        Exit Function
+    End If
+    Dim numPart As String, idx As Long
+    numPart = ""
+    idx = posDWG + 3
+    Do While idx <= Len(cleanFull)
+        If Mid(cleanFull, idx, 1) >= "0" And Mid(cleanFull, idx, 1) <= "9" Then
+            numPart = numPart & Mid(cleanFull, idx, 1)
+            idx = idx + 1
+        Else
+            Exit Do
+        End If
+    Loop
+    If numPart <> "" Then
+        ExtractDwgCode = "DWG" & numPart
+    Else
+        ExtractDwgCode = ""
+    End If
+End Function
+
+''========================= OLD REV ==========================='
+'Sub GetFilesRecursive(fld As Object, ext As String, ByRef colFiles As Collection, ByRef colExc As Collection)
+'    Dim subFld As Object, fl As Object
+'    Dim isExcluded As Boolean
+'    Dim ePat As Variant
+'    For Each fl In fld.Files
+'        isExcluded = False
+'        For Each ePat In colExc
+'            If UCase(fl.Name) Like "*" & UCase(ePat) & "*" Or UCase(fl.Path) Like "*" & UCase(ePat) & "*" Then
+'                isExcluded = True
+'                Exit For
+'            End If
+'        Next ePat
+'        If Not isExcluded Then
+'            If LCase(Right(fl.Name, Len(ext))) = ext Then colFiles.Add fl
+'        End If
+'    Next fl
+'    For Each subFld In fld.SubFolders
+'        isExcluded = False
+'        For Each ePat In colExc
+'            If UCase(subFld.Name) Like "*" & UCase(ePat) & "*" Or UCase(subFld.Path) Like "*" & UCase(ePat) & "*" Then
+'                isExcluded = True
+'                Exit For
+'            End If
+'        Next ePat
+'        If Not isExcluded Then
+'            Call GetFilesRecursive(subFld, ext, colFiles, colExc)
+'        End If
+'    Next subFld
+'End Sub
+Sub GetFilesRecursive(fld As Object, ext As String, ByRef colFiles As Collection, ByRef colExc As Collection)
+    Dim subFld As Object, fl As Object
+    Dim isExcluded As Boolean
+    Dim ePat As Variant
+    
+    For Each fl In fld.Files
+        isExcluded = False
+        For Each ePat In colExc
+            ' Dùng CleanText d? ép c? tên file và t? khóa S? den v? d?ng ch? li?n kh?i
+            If InStr(1, CleanText(fl.Name), CleanText(CStr(ePat)), vbTextCompare) > 0 Or _
+               InStr(1, CleanText(fl.Path), CleanText(CStr(ePat)), vbTextCompare) > 0 Then
+                isExcluded = True
+                Exit For
+            End If
+        Next ePat
+        
+        If Not isExcluded Then
+            If LCase(Right(fl.Name, Len(ext))) = ext Then colFiles.Add fl
+        End If
+    Next fl
+    
+    For Each subFld In fld.SubFolders
+        isExcluded = False
+        For Each ePat In colExc
+            If InStr(1, CleanText(subFld.Name), CleanText(CStr(ePat)), vbTextCompare) > 0 Or _
+               InStr(1, CleanText(subFld.Path), CleanText(CStr(ePat)), vbTextCompare) > 0 Then
+                isExcluded = True
+                Exit For
+            End If
+        Next ePat
+        
+        If Not isExcluded Then
+            Call GetFilesRecursive(subFld, ext, colFiles, colExc)
+        End If
+    Next subFld
+End Sub
+
+Function CleanText(ByVal txt As String) As String
+    Dim x As Integer, char As String, result As String
+    result = ""
+    For x = 1 To Len(txt)
+        char = UCase(Mid(txt, x, 1))
+        If (char >= "A" And char <= "Z") Or (char >= "0" And char <= "9") Then
+            result = result & char
+        End If
+    Next x
+    CleanText = result
+End Function
+
+'Sub ExportLatestDrawings()
+'    ' Dành cho Module Export - GI? NGUYÊN HOÀN TOÀN T? CODE B?N G?I
+'    Dim fso As Object
+'    Dim wsConfig As Worksheet, ws As Worksheet
+'    Dim destFolderELE As String, destFolderINS As String, currentDestFolder As String
+'    Dim sheetNames As Variant, sName As Variant
+'    Dim successCount As Integer, failCount As Integer
+'    Dim r As Long, c As Long, maxCol As Long, lastRow As Long
+'
+'    Application.ScreenUpdating = False
+'    Application.Calculation = xlCalculationManual
+'
+'    Set fso = CreateObject("Scripting.FileSystemObject")
+'    On Error Resume Next
+'    Set wsConfig = ThisWorkbook.Sheets("Config_Files_Updating_V2")
+'    If wsConfig Is Nothing Then Set wsConfig = ThisWorkbook.Sheets("Config_Files_Updating")
+'    On Error GoTo 0
+'
+'    If wsConfig Is Nothing Then
+'        MsgBox "Không tìm th?y Sheet 'Config_Files_Updating'!", vbCritical
+'        GoTo Cleanup
+'    End If
+'
+'    ' CHÚ Ý: Vì chuy?n sang Config V2, to? d? P2, P3 có th? b? tr?ng do b?n dùng nó làm Rule Pattern
+'    ' N?u b?n g?p l?i ? Export, hãy nh?p thu m?c xu?t file ? dâu dó tu? ý và s?a l?i ô P2/P3 này nhé
+'    destFolderELE = Trim(wsConfig.Range("P2").Value)
+'    destFolderINS = Trim(wsConfig.Range("P3").Value)
+'
+'    If destFolderELE = "" And destFolderINS = "" Then
+'        MsgBox "Vui lòng nh?p du?ng d?n thu m?c xu?t (Export) vào ô P2 (ELE) và P3 (INS) trên Sheet Config", vbExclamation
+'        GoTo Cleanup
+'    End If
+'
+'    If destFolderELE <> "" Then
+'        If Not fso.FolderExists(destFolderELE) Then
+'            MsgBox "Ðu?ng d?n ELE t?i ô P2 không t?n t?i: " & vbCrLf & destFolderELE, vbCritical
+'            GoTo Cleanup
+'        End If
+'        If Right(destFolderELE, 1) <> "\" Then destFolderELE = destFolderELE & "\"
+'    End If
+'
+'    If destFolderINS <> "" Then
+'        If Not fso.FolderExists(destFolderINS) Then
+'            MsgBox "Ðu?ng d?n INS t?i ô P3 không t?n t?i: " & vbCrLf & destFolderINS, vbCritical
+'            GoTo Cleanup
+'        End If
+'        If Right(destFolderINS, 1) <> "\" Then destFolderINS = destFolderINS & "\"
+'    End If
+'
+'    successCount = 0
+'    failCount = 0
+'    sheetNames = Array("Files_ELE_Updating", "Files_INS_Updating")
+'
+'    For Each sName In sheetNames
+'        If sName = "Files_ELE_Updating" Then
+'            currentDestFolder = destFolderELE
+'        ElseIf sName = "Files_INS_Updating" Then
+'            currentDestFolder = destFolderINS
+'        End If
+'
+'        If currentDestFolder <> "" Then
+'            On Error Resume Next
+'            Set ws = ThisWorkbook.Sheets(sName)
+'            On Error GoTo 0
+'
+'            If Not ws Is Nothing Then
+'                lastRow = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+'
+'                For r = 2 To lastRow
+'                    maxCol = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
+'                    For c = 3 To maxCol
+'                        If ws.Cells(r, c).Interior.Color = vbYellow Then
+'                            If Not ws.Cells(r, c).Comment Is Nothing Then
+'                                Dim sourcePath As String
+'                                sourcePath = ws.Cells(r, c).Comment.Text
+'
+'                                If fso.FileExists(sourcePath) Then
+'                                    On Error Resume Next
+'                                    fso.CopyFile sourcePath, currentDestFolder, True
+'
+'                                    If Err.Number = 0 Then
+'                                        successCount = successCount + 1
+'                                    Else
+'                                        failCount = failCount + 1
+'                                    End If
+'                                    On Error GoTo 0
+'                                Else
+'                                    failCount = failCount + 1
+'                                End If
+'                            End If
+'                            Exit For
+'                        End If
+'                    Next c
+'                Next r
+'            End If
+'        End If
+'    Next sName
+'
+'    Dim reportStr As String
+'    reportStr = "Done Exporting!" & vbCrLf & "-------------------------------------------" & vbCrLf
+'    If destFolderELE <> "" Then reportStr = reportStr & "- Folder ELE: " & destFolderELE & vbCrLf
+'    If destFolderINS <> "" Then reportStr = reportStr & "- Folder INS: " & destFolderINS & vbCrLf
+'    reportStr = reportStr & vbCrLf & " + Succeed " & successCount & " DWG."
+'    reportStr = reportStr & vbCrLf & " + Failed: " & failCount & " DWG."
+'
+'    MsgBox reportStr, vbInformation, "Báo cáo Export"
+'
+'Cleanup:
+'    Application.ScreenUpdating = True
+'    Application.Calculation = xlCalculationAutomatic
+'End Sub
+Sub ExportLatestDrawings()
+    ' =====================================================================
+    ' [UPGRADED + DIAGNOSTIC v2]
+    ' - Tach rieng so lieu ELE / INS (khong gop chung nua)
+    ' - Dung Dictionary theo doi ten file dich -> phat hien GHI DE
+    '   (nhieu dong tro toi file cung ten se de len nhau trong thu muc dich)
+    ' - Van giu diagnostic "co ngay nhung mat Comment" tu ban truoc
+    ' =====================================================================
+    Dim fso As Object
+    Dim wsConfig As Worksheet, ws As Worksheet
+    Dim destFolderELE As String, destFolderINS As String, currentDestFolder As String
+    Dim sheetNames As Variant, sName As Variant
+    Dim r As Long, c As Long, maxCol As Long, lastRow As Long
+
+    Dim successCount As Long, failCount As Long, noCommentCount As Long, dupCount As Long
+    Dim missingCommentList As String, dupList As String
+
+    Dim dictELE As Object, dictINS As Object, dictCurrent As Object
+    Set dictELE = CreateObject("Scripting.Dictionary")
+    Set dictINS = CreateObject("Scripting.Dictionary")
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    On Error Resume Next
+    Set wsConfig = ThisWorkbook.Sheets("Config_Files_Updating_V2")
+    If wsConfig Is Nothing Then Set wsConfig = ThisWorkbook.Sheets("Config_Files_Updating")
+    On Error GoTo 0
+
+    If wsConfig Is Nothing Then
+        MsgBox "Khong tim thay Sheet Config!", vbCritical
+        GoTo Cleanup
+    End If
+
+    destFolderELE = Trim(wsConfig.Range("P2").Value)
+    destFolderINS = Trim(wsConfig.Range("P3").Value)
+
+    If destFolderELE = "" And destFolderINS = "" Then
+        MsgBox "Vui long nhap duong dan thu muc xuat (Export) vao o P2 (ELE) va P3 (INS).", vbExclamation
+        GoTo Cleanup
+    End If
+
+    If destFolderELE <> "" Then
+        If Not fso.FolderExists(destFolderELE) Then
+            MsgBox "Duong dan ELE tai o P2 khong ton tai!", vbCritical
+            GoTo Cleanup
+        End If
+        If Right(destFolderELE, 1) <> "\" Then destFolderELE = destFolderELE & "\"
+    End If
+
+    If destFolderINS <> "" Then
+        If Not fso.FolderExists(destFolderINS) Then
+            MsgBox "Duong dan INS tai o P3 khong ton tai!", vbCritical
+            GoTo Cleanup
+        End If
+        If Right(destFolderINS, 1) <> "\" Then destFolderINS = destFolderINS & "\"
+    End If
+
+    successCount = 0: failCount = 0: noCommentCount = 0: dupCount = 0
+    missingCommentList = "": dupList = ""
+    sheetNames = Array("Files_ELE_Updating", "Files_INS_Updating")
+
+    For Each sName In sheetNames
+        If sName = "Files_ELE_Updating" Then
+            currentDestFolder = destFolderELE
+            Set dictCurrent = dictELE
+        ElseIf sName = "Files_INS_Updating" Then
+            currentDestFolder = destFolderINS
+            Set dictCurrent = dictINS
+        End If
+
+        If currentDestFolder <> "" Then
+            On Error Resume Next
+            Set ws = Nothing
+            Set ws = ThisWorkbook.Sheets(sName)
+            On Error GoTo 0
+
+            If Not ws Is Nothing Then
+                lastRow = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+
+                For r = 2 To lastRow
+                    maxCol = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
+
+                    For c = maxCol To 3 Step -1
+                        If ws.Cells(r, c).Value <> "" Then
+                            If Not ws.Cells(r, c).Comment Is Nothing Then
+                                Dim sourcePath As String
+                                sourcePath = ws.Cells(r, c).Comment.Text
+
+                                If fso.FileExists(sourcePath) Then
+                                    Dim destFileName As String
+                                    destFileName = fso.GetFileName(sourcePath)
+
+                                    ' [MOI] Kiem tra trung ten file dich trong CUNG lan chay nay
+                                    If dictCurrent.Exists(destFileName) Then
+                                        dupCount = dupCount + 1
+                                        dupList = dupList & sName & " | Dong " & r & " (" & ws.Cells(r, "B").Value & _
+                                            ") GHI DE len ket qua cua Dong " & dictCurrent(destFileName) & _
+                                            " | File: " & destFileName & vbCrLf
+                                    Else
+                                        dictCurrent.Add destFileName, r
+                                    End If
+
+                                    On Error Resume Next
+                                    fso.CopyFile sourcePath, currentDestFolder, True
+                                    If Err.Number = 0 Then
+                                        successCount = successCount + 1
+                                    Else
+                                        failCount = failCount + 1
+                                    End If
+                                    On Error GoTo 0
+                                Else
+                                    failCount = failCount + 1 ' File goc da bi xoa/doi ten
+                                End If
+                            Else
+                                noCommentCount = noCommentCount + 1
+                                missingCommentList = missingCommentList & sName & " | Dong " & r & _
+                                    " | Cot " & ws.Cells(1, c).Value & " | " & ws.Cells(r, "B").Value & vbCrLf
+                            End If
+                            Exit For
+                        End If
+                    Next c
+                Next r
+            End If
+        End If
+    Next sName
+
+    Dim reportStr As String
+    reportStr = "Done Exporting!" & vbCrLf & "-------------------------------------------" & vbCrLf
+    If destFolderELE <> "" Then reportStr = reportStr & "- Folder ELE: " & destFolderELE & vbCrLf
+    If destFolderINS <> "" Then reportStr = reportStr & "- Folder INS: " & destFolderINS & vbCrLf
+    reportStr = reportStr & vbCrLf
+    reportStr = reportStr & " + Luot copy thanh cong (co the trung ten): " & successCount & vbCrLf
+    reportStr = reportStr & " + File THUC TE khac nhau - ELE: " & dictELE.Count & vbCrLf
+    reportStr = reportStr & " + File THUC TE khac nhau - INS: " & dictINS.Count & vbCrLf
+    reportStr = reportStr & " + Bi GHI DE (trung ten file, cung 1 lan chay): " & dupCount & vbCrLf
+    reportStr = reportStr & " + Failed (file goc khong con ton tai): " & failCount & vbCrLf
+    reportStr = reportStr & " + Bo qua (co ngay nhung MAT Comment): " & noCommentCount
+
+    MsgBox reportStr, vbInformation, "Bao cao Export"
+
+'    If dupCount > 0 Or noCommentCount > 0 Then
+'        Dim wsLog As Worksheet
+'        On Error Resume Next
+'        Application.DisplayAlerts = False
+'        ThisWorkbook.Sheets("Export_Diagnostic_Log").Delete
+'        Application.DisplayAlerts = True
+'        On Error GoTo 0
+'
+'        Set wsLog = ThisWorkbook.Sheets.Add(After:=ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count))
+'        wsLog.Name = "Export_Diagnostic_Log"
+'        wsLog.Columns("A").NumberFormat = "@" ' Ep dinh dang Text, tranh Excel hieu nham la cong thuc
+'        wsLog.Range("A1").Value = "GHI DE (trung ten file):"
+'        wsLog.Range("A2").Value = dupList
+'        wsLog.Range("A4").Value = "MAT COMMENT (co ngay nhung khong co duong dan):"
+'        wsLog.Range("A5").Value = missingCommentList
+'        wsLog.Columns("A").WrapText = True
+'        wsLog.Columns("A").ColumnWidth = 110
+'
+'        MsgBox "Da ghi chi tiet vao sheet 'Export_Diagnostic_Log' (" & dupCount & " ghi de, " & _
+'            noCommentCount & " mat comment).", vbInformation
+'    End If
+
+Cleanup:
+    Application.ScreenUpdating = True
+    Application.Calculation = xlCalculationAutomatic
+End Sub
+
+

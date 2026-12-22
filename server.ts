@@ -6,6 +6,26 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import {
+  analyzeSuggestionsFromPaths,
+  buildExcelBuffer,
+  buildExportReport,
+  createInitialSyncState,
+  extractFullFolderNameFromPath,
+  normalizeAlnum,
+  parseExcelBuffer,
+  scanUploadedFilesIntoState,
+  upsertRowFromFolderLinkIntoState,
+} from './server/drawingSyncEngine.ts';
+import type {
+  DisciplineConfig,
+  DrawingRow,
+  DrawingStatus,
+  ExportConflictMode,
+  RuleGroup,
+  ScanInputFile,
+  SyncState,
+} from './src/types/drawingSync.ts';
 
 dotenv.config();
 
@@ -138,6 +158,7 @@ const rolePermissions: Record<RoleId, PermissionMap> = {
 const users = new Map<string, StoredUser>();
 const sessions = new Map<string, SessionRecord>();
 const auditLog: AuditEntry[] = [];
+let drawingSyncState: SyncState = createInitialSyncState();
 
 function recordAudit(
   username: string,
@@ -261,6 +282,137 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
     return;
   }
   next();
+}
+
+function requireDrawingSyncAccess(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+    return;
+  }
+  if (!rolePermissions[req.authUser.role].server_drawing_sync) {
+    recordAudit(
+      req.authUser.username,
+      'server_drawing_sync',
+      'access_denied',
+      'denied',
+      `Bị từ chối truy cập ${req.path}.`,
+    );
+    res.status(403).json({ error: 'Tài khoản chưa được cấp quyền truy cập module Đồng bộ bản vẽ.' });
+    return;
+  }
+  next();
+}
+
+function isValidRuleGroup(value: unknown): value is RuleGroup {
+  return value === 'must_have' || value === 'include' || value === 'exclude' || value === 'uprev';
+}
+
+function isValidDrawingStatus(value: unknown): value is DrawingStatus {
+  return value === 'active' || value === 'pending_review' || value === 'missing_folder' || value === 'ignored';
+}
+
+function isValidConflictMode(value: unknown): value is ExportConflictMode {
+  return value === 'safe_rename' || value === 'report_only' || value === 'overwrite';
+}
+
+function mapPythonSnapshot(raw: Record<string, unknown>, fallback: SyncState): SyncState {
+  const rawDiscs = Array.isArray(raw.disciplines) ? raw.disciplines : null;
+  if (!rawDiscs) return fallback;
+
+  const disciplines: DisciplineConfig[] = rawDiscs.map((item) => {
+    const d = item as Record<string, unknown>;
+    const rawRules = Array.isArray(d.rules) ? d.rules : [];
+    const code = String(d.code || '').toUpperCase().slice(0, 12);
+    return {
+      code,
+      label: String(d.label || code),
+      sourcePaths: Array.isArray(d.sourcePaths || d.source_paths)
+        ? ((d.sourcePaths || d.source_paths) as unknown[]).map(String)
+        : [],
+      exportPath: String(d.exportPath ?? d.export_path ?? ''),
+      extensions: Array.isArray(d.extensions) ? d.extensions.map((e) => String(e).toLowerCase().replace(/^\./, '')) : ['pdf'],
+      issueFolderKeywords: Array.isArray(d.issueFolderKeywords || d.issue_folder_keywords)
+        ? ((d.issueFolderKeywords || d.issue_folder_keywords) as unknown[]).map(String)
+        : ['IFC'],
+      drawingCodePrefix: String(d.drawingCodePrefix ?? d.drawing_code_prefix ?? ''),
+      active: d.active !== false,
+      sheetName: String(d.sheetName ?? d.sheet_name ?? `Files_${code}_Updating`),
+      rules: rawRules.map((rr, idx) => {
+        const r = rr as Record<string, unknown>;
+        return {
+          id: String(r.id || `${code.toLowerCase()}_imp_${idx}`),
+          group: isValidRuleGroup(r.group) ? r.group : 'include',
+          value: String(r.value || ''),
+          isRegex: Boolean(r.isRegex ?? r.is_regex),
+          enabled: r.enabled !== false,
+          source: r.source === 'auto_approved' ? 'auto_approved' : 'manual',
+          note: String(r.note || ''),
+        };
+      }),
+    };
+  });
+
+  const rawRows = Array.isArray(raw.rows) ? raw.rows : [];
+  const rows: DrawingRow[] = rawRows.map((rr, idx) => {
+    const r = rr as Record<string, unknown>;
+    const disc = String(r.discipline || '').toUpperCase();
+    const cells = Array.isArray(r.cells) ? r.cells : [];
+    return {
+      id: String(r.id || `${disc.toLowerCase()}_row_${idx}`),
+      discipline: disc,
+      rowType: String(r.rowType ?? r.row_type ?? `${disc}_Drawing`),
+      dwgCode: String(r.dwgCode ?? r.dwg_code ?? ''),
+      folderName: String(r.folderName ?? r.folder_name ?? ''),
+      displayName: String(r.displayName ?? r.display_name ?? r.folderName ?? r.folder_name ?? ''),
+      status: isValidDrawingStatus(r.status) ? r.status : 'active',
+      cells: cells.map((cc) => {
+        const c = cc as Record<string, unknown>;
+        return {
+          key: String(c.key || ''),
+          revNumber: Number(c.revNumber ?? c.rev_number ?? 1),
+          slotLabel: String(c.slotLabel ?? c.slot_label ?? 'Rev01'),
+          slotIndex: Number(c.slotIndex ?? c.slot_index ?? 0),
+          date: String(c.date || ''),
+          fullPath: String(c.fullPath ?? c.full_path ?? ''),
+          fileName: String(c.fileName ?? c.file_name ?? ''),
+          isUpRev: Boolean(c.isUpRev ?? c.is_uprev),
+          isLatest: Boolean(c.isLatest ?? c.is_latest),
+          sourceModifiedIso: String(c.sourceModifiedIso ?? c.source_modified_iso ?? ''),
+        };
+      }),
+      lastScannedAt: String(r.lastScannedAt ?? r.last_scanned_at ?? new Date().toISOString()),
+      notes: String(r.notes || ''),
+    };
+  });
+
+  const rawSugs = Array.isArray(raw.suggestions) ? raw.suggestions : [];
+  const suggestions = rawSugs.map((ss, idx) => {
+    const s = ss as Record<string, unknown>;
+    return {
+      id: String(s.id || `sug_imp_${idx}`),
+      discipline: String(s.discipline || 'ELE').toUpperCase(),
+      group: isValidRuleGroup(s.group) ? s.group : 'include',
+      pattern: String(s.pattern || ''),
+      isRegex: Boolean(s.isRegex ?? s.is_regex),
+      frequency: Number(s.frequency || 0),
+      samples: Array.isArray(s.samples) ? s.samples.map(String) : [],
+      reason: String(s.reason || ''),
+      status: (s.status === 'accepted' || s.status === 'rejected' ? s.status : 'pending') as
+        | 'pending'
+        | 'accepted'
+        | 'rejected',
+    };
+  });
+
+  return {
+    version: String(raw.version || '2.0'),
+    generatedAt: String(raw.generatedAt ?? raw.generated_at ?? new Date().toISOString()),
+    disciplines,
+    rows,
+    suggestions,
+    lastScans: fallback.lastScans,
+    exportHistory: fallback.exportHistory,
+  };
 }
 
 function createSession(username: string, runtimeMode: 'intranet' | 'desktop'): string {
@@ -395,10 +547,14 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authToken) sessions.delete(req.authToken);
-    if (req.authUser) {
-      recordAudit(req.authUser.username, 'auth', 'logout', 'ok', 'Đăng xuất phiên làm việc.');
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      const session = sessions.get(token);
+      if (session) {
+        sessions.delete(token);
+        recordAudit(session.username, 'auth', 'logout', 'ok', 'Đăng xuất phiên làm việc.');
+      }
     }
     res.json({ ok: true });
   });
@@ -607,6 +763,396 @@ async function startServer(): Promise<void> {
         )
       : auditLog;
     res.json({ entries });
+  });
+
+  // =====================================================================
+  // Drawing Sync & Status Updating APIs (mod_server_drawing_sync)
+  // =====================================================================
+  const largeJson = express.json({ limit: '5mb' });
+
+  app.get('/api/drawing-sync/state', requireAuth, requireDrawingSyncAccess, (_req, res) => {
+    res.json(drawingSyncState);
+  });
+
+  app.post('/api/drawing-sync/disciplines', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{2,12}$/.test(rawCode)) {
+      res.status(400).json({ error: 'Mã bộ môn cần 2–12 ký tự chữ/số không dấu (ví dụ: MEC, CIV, TEL).' });
+      return;
+    }
+    if (drawingSyncState.disciplines.some((d) => d.code.toUpperCase() === rawCode)) {
+      res.status(409).json({ error: `Bộ môn ${rawCode} đã tồn tại.` });
+      return;
+    }
+    const label = typeof req.body?.label === 'string' && req.body.label.trim() ? req.body.label.trim().slice(0, 60) : rawCode;
+    const sourcePaths = Array.isArray(req.body?.sourcePaths)
+      ? req.body.sourcePaths.map((p: unknown) => String(p).trim()).filter(Boolean)
+      : [];
+    const exportPath = typeof req.body?.exportPath === 'string' ? req.body.exportPath.trim() : '';
+    const extensions = Array.isArray(req.body?.extensions)
+      ? req.body.extensions.map((e: unknown) => String(e).trim().toLowerCase().replace(/^\./, '')).filter(Boolean)
+      : ['pdf'];
+    const issueFolderKeywords = Array.isArray(req.body?.issueFolderKeywords)
+      ? req.body.issueFolderKeywords.map((k: unknown) => String(k).trim()).filter(Boolean)
+      : ['IFC'];
+    const drawingCodePrefix = typeof req.body?.drawingCodePrefix === 'string' ? req.body.drawingCodePrefix.trim() : '';
+
+    const discipline: DisciplineConfig = {
+      code: rawCode,
+      label,
+      sourcePaths: sourcePaths.length > 0 ? sourcePaths : [`U:\\${rawCode}`],
+      exportPath,
+      extensions: extensions.length > 0 ? extensions : ['pdf'],
+      issueFolderKeywords: issueFolderKeywords.length > 0 ? issueFolderKeywords : ['IFC'],
+      drawingCodePrefix,
+      active: true,
+      sheetName: `Files_${rawCode}_Updating`,
+      rules: drawingCodePrefix
+        ? [
+            {
+              id: `${rawCode.toLowerCase()}_r_${randomBytes(3).toString('hex')}`,
+              group: 'must_have',
+              value: drawingCodePrefix,
+              isRegex: false,
+              enabled: true,
+              source: 'manual',
+              note: 'Tiền tố mặc định khi tạo bộ môn',
+            },
+          ]
+        : [],
+    };
+    drawingSyncState.disciplines.push(discipline);
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'add_discipline', 'ok', `Thêm bộ môn mới: ${rawCode} (${label}).`);
+    res.status(201).json({ discipline, state: drawingSyncState });
+  });
+
+  app.patch('/api/drawing-sync/disciplines/:code', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
+    if (!disc) {
+      res.status(404).json({ error: `Không tìm thấy bộ môn ${code}.` });
+      return;
+    }
+    if (typeof req.body?.label === 'string' && req.body.label.trim()) disc.label = req.body.label.trim().slice(0, 60);
+    if (Array.isArray(req.body?.sourcePaths)) {
+      disc.sourcePaths = req.body.sourcePaths.map((p: unknown) => String(p).trim()).filter(Boolean);
+    }
+    if (typeof req.body?.exportPath === 'string') disc.exportPath = req.body.exportPath.trim();
+    if (Array.isArray(req.body?.extensions)) {
+      disc.extensions = req.body.extensions.map((e: unknown) => String(e).trim().toLowerCase().replace(/^\./, '')).filter(Boolean);
+    }
+    if (Array.isArray(req.body?.issueFolderKeywords)) {
+      disc.issueFolderKeywords = req.body.issueFolderKeywords.map((k: unknown) => String(k).trim()).filter(Boolean);
+    }
+    if (typeof req.body?.drawingCodePrefix === 'string') disc.drawingCodePrefix = req.body.drawingCodePrefix.trim();
+    if (typeof req.body?.active === 'boolean') disc.active = req.body.active;
+
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'update_discipline', 'ok', `Cập nhật cấu hình bộ môn ${code}.`);
+    res.json({ discipline: disc, state: drawingSyncState });
+  });
+
+  app.delete('/api/drawing-sync/disciplines/:code', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (drawingSyncState.disciplines.length <= 1) {
+      res.status(400).json({ error: 'Cần giữ lại ít nhất một bộ môn.' });
+      return;
+    }
+    const idx = drawingSyncState.disciplines.findIndex((d) => d.code.toUpperCase() === code);
+    if (idx === -1) {
+      res.status(404).json({ error: `Không tìm thấy bộ môn ${code}.` });
+      return;
+    }
+    drawingSyncState.disciplines.splice(idx, 1);
+    drawingSyncState.rows = drawingSyncState.rows.filter((r) => r.discipline.toUpperCase() !== code);
+    drawingSyncState.suggestions = drawingSyncState.suggestions.filter((s) => s.discipline.toUpperCase() !== code);
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'delete_discipline', 'ok', `Đã xóa bộ môn ${code}.`);
+    res.json({ ok: true, state: drawingSyncState });
+  });
+
+  app.post('/api/drawing-sync/disciplines/:code/rules', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
+    if (!disc) {
+      res.status(404).json({ error: `Không tìm thấy bộ môn ${code}.` });
+      return;
+    }
+    const group = req.body?.group;
+    const value = typeof req.body?.value === 'string' ? req.body.value.trim() : '';
+    if (!isValidRuleGroup(group) || !value) {
+      res.status(400).json({ error: 'Nhóm quy tắc hoặc giá trị mẫu không hợp lệ.' });
+      return;
+    }
+    const rule = {
+      id: `${code.toLowerCase()}_r_${randomBytes(3).toString('hex')}`,
+      group,
+      value: value.slice(0, 120),
+      isRegex: Boolean(req.body?.isRegex),
+      enabled: true,
+      source: 'manual' as const,
+      note: typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 160) : '',
+    };
+    disc.rules.push(rule);
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'add_rule', 'ok', `Thêm luật ${group}="${value}" cho ${code}.`);
+    res.status(201).json({ rule, state: drawingSyncState });
+  });
+
+  app.patch('/api/drawing-sync/disciplines/:code/rules/:ruleId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const ruleId = String(req.params.ruleId || '');
+    const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
+    const rule = disc?.rules.find((r) => r.id === ruleId);
+    if (!disc || !rule) {
+      res.status(404).json({ error: 'Không tìm thấy quy tắc.' });
+      return;
+    }
+    if (typeof req.body?.enabled === 'boolean') rule.enabled = req.body.enabled;
+    if (typeof req.body?.isRegex === 'boolean') rule.isRegex = req.body.isRegex;
+    if (typeof req.body?.value === 'string' && req.body.value.trim()) rule.value = req.body.value.trim().slice(0, 120);
+    if (isValidRuleGroup(req.body?.group)) rule.group = req.body.group;
+    drawingSyncState.generatedAt = new Date().toISOString();
+    res.json({ state: drawingSyncState });
+  });
+
+  app.delete('/api/drawing-sync/disciplines/:code/rules/:ruleId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const ruleId = String(req.params.ruleId || '');
+    const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
+    if (!disc) {
+      res.status(404).json({ error: `Không tìm thấy bộ môn ${code}.` });
+      return;
+    }
+    disc.rules = disc.rules.filter((r) => r.id !== ruleId);
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'delete_rule', 'ok', `Xóa luật ${ruleId} khỏi ${code}.`);
+    res.json({ state: drawingSyncState });
+  });
+
+  app.post('/api/drawing-sync/scan', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = typeof req.body?.discipline === 'string' ? req.body.discipline.trim().toUpperCase() : '';
+    const files: ScanInputFile[] = Array.isArray(req.body?.files)
+      ? req.body.files
+          .filter((f: unknown) => f && typeof (f as { relativePath?: unknown }).relativePath === 'string')
+          .map((f: unknown) => {
+            const entry = f as { relativePath: string; lastModified?: number };
+            return {
+              relativePath: entry.relativePath,
+              lastModified: typeof entry.lastModified === 'number' ? entry.lastModified : undefined,
+            };
+          })
+      : [];
+    if (!code || files.length === 0) {
+      res.status(400).json({ error: 'Vui lòng chọn bộ môn và nạp ít nhất một thư mục/tệp để quét.' });
+      return;
+    }
+    try {
+      const summary = scanUploadedFilesIntoState(drawingSyncState, code, files);
+      recordAudit(
+        req.authUser!.username,
+        'server_drawing_sync',
+        'scan',
+        'ok',
+        `Quét ${code}: ${summary.totalFolders} thư mục, ${summary.updatedCells} ô cập nhật, ${summary.newPendingRows} dòng mới chờ duyệt.`,
+      );
+      res.json({ summary, state: drawingSyncState });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể quét dữ liệu.' });
+    }
+  });
+
+  app.post('/api/drawing-sync/analyze', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const code = typeof req.body?.discipline === 'string' ? req.body.discipline.trim().toUpperCase() : '';
+    const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
+    if (!disc) {
+      res.status(404).json({ error: `Không tìm thấy bộ môn ${code}.` });
+      return;
+    }
+    const rawSamples: string[] = Array.isArray(req.body?.samplePaths)
+      ? req.body.samplePaths.map((p: unknown) => String(p).trim()).filter(Boolean)
+      : drawingSyncState.rows
+          .filter((r) => r.discipline === code)
+          .flatMap((r) => [r.folderName, ...r.cells.map((c) => c.fullPath)])
+          .filter(Boolean);
+
+    const discovered = analyzeSuggestionsFromPaths(disc, rawSamples);
+    const existingKeys = new Set(
+      drawingSyncState.suggestions.map((s) => `${s.discipline}:${s.group}:${normalizeAlnum(s.pattern)}`),
+    );
+    let added = 0;
+    for (const sug of discovered) {
+      const key = `${sug.discipline}:${sug.group}:${normalizeAlnum(sug.pattern)}`;
+      if (!existingKeys.has(key)) {
+        drawingSyncState.suggestions.unshift(sug);
+        existingKeys.add(key);
+        added += 1;
+      }
+    }
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'analyze_patterns', 'ok', `Phân tích quy tắc tên ${code}: thêm ${added} gợi ý mới.`);
+    res.json({ added, state: drawingSyncState });
+  });
+
+  app.post('/api/drawing-sync/suggestions/review', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const accepted = new Set<string>(Array.isArray(req.body?.acceptedIds) ? req.body.acceptedIds.map(String) : []);
+    const rejected = new Set<string>(Array.isArray(req.body?.rejectedIds) ? req.body.rejectedIds.map(String) : []);
+    let applied = 0;
+
+    for (const sug of drawingSyncState.suggestions) {
+      if (accepted.has(sug.id)) {
+        sug.status = 'accepted';
+        const disc = drawingSyncState.disciplines.find((d) => d.code === sug.discipline);
+        if (disc) {
+          const exists = disc.rules.some(
+            (r) => r.group === sug.group && normalizeAlnum(r.value) === normalizeAlnum(sug.pattern),
+          );
+          if (!exists) {
+            disc.rules.push({
+              id: `rule_${sug.id}`,
+              group: sug.group,
+              value: sug.pattern,
+              isRegex: sug.isRegex,
+              enabled: true,
+              source: 'auto_approved',
+              note: sug.reason,
+            });
+            applied += 1;
+          }
+        }
+      } else if (rejected.has(sug.id)) {
+        sug.status = 'rejected';
+      }
+    }
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'review_suggestions', 'ok', `Duyệt gợi ý quy tắc: áp dụng ${applied} luật, từ chối ${rejected.size}.`);
+    res.json({ applied, state: drawingSyncState });
+  });
+
+  app.post('/api/drawing-sync/rows/from-link', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const discipline = typeof req.body?.discipline === 'string' ? req.body.discipline.trim().toUpperCase() : '';
+    const folderPath = typeof req.body?.folderPath === 'string' ? req.body.folderPath.trim() : '';
+    if (!discipline || !folderPath) {
+      res.status(400).json({ error: 'Vui lòng chọn bộ môn và nhập đường dẫn thư mục bản vẽ.' });
+      return;
+    }
+    try {
+      const result = upsertRowFromFolderLinkIntoState(drawingSyncState, discipline, folderPath);
+      recordAudit(
+        req.authUser!.username,
+        'server_drawing_sync',
+        'upsert_row_from_link',
+        'ok',
+        `${result.action === 'created' ? 'Thêm mới' : 'Cập nhật full tên'} ${result.row.displayName}.`,
+      );
+      res.status(result.action === 'created' ? 201 : 200).json({ ...result, state: drawingSyncState });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không xử lý được đường dẫn thư mục.' });
+    }
+  });
+
+  app.patch('/api/drawing-sync/rows/:rowId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const rowId = String(req.params.rowId || '');
+    const row = drawingSyncState.rows.find((r) => r.id === rowId);
+    if (!row) {
+      res.status(404).json({ error: 'Không tìm thấy dòng bản vẽ.' });
+      return;
+    }
+    const disc = drawingSyncState.disciplines.find((d) => d.code === row.discipline);
+    if (isValidDrawingStatus(req.body?.status)) row.status = req.body.status;
+    if (typeof req.body?.folderName === 'string' && req.body.folderName.trim()) {
+      const rawFolder = req.body.folderName.trim();
+      const extracted = rawFolder.includes('\\') || rawFolder.includes('/')
+        ? extractFullFolderNameFromPath(rawFolder, disc?.issueFolderKeywords, disc?.sourcePaths)
+        : rawFolder;
+      if (extracted) {
+        row.folderName = extracted.slice(0, 500);
+        if (!req.body?.displayName) {
+          row.displayName = row.folderName;
+        }
+      }
+    }
+    if (typeof req.body?.displayName === 'string' && req.body.displayName.trim()) {
+      const rawName = req.body.displayName.trim();
+      const extracted = rawName.includes('\\') || rawName.includes('/')
+        ? extractFullFolderNameFromPath(rawName, disc?.issueFolderKeywords, disc?.sourcePaths)
+        : rawName;
+      row.displayName = (extracted || rawName).slice(0, 500);
+      row.folderName = row.displayName;
+    }
+    if (typeof req.body?.notes === 'string') row.notes = req.body.notes.trim().slice(0, 500);
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(req.authUser!.username, 'server_drawing_sync', 'update_row', 'ok', `Cập nhật dòng ${row.dwgCode || row.id} -> ${row.status}.`);
+    res.json({ row, state: drawingSyncState });
+  });
+
+  app.post('/api/drawing-sync/export', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const mode: ExportConflictMode = isValidConflictMode(req.body?.mode) ? req.body.mode : 'safe_rename';
+    const dryRun = req.body?.dryRun !== false;
+    const report = buildExportReport(drawingSyncState, mode, dryRun);
+    recordAudit(
+      req.authUser!.username,
+      'server_drawing_sync',
+      'export_plan',
+      'ok',
+      `Export (${mode}, dryRun=${dryRun}): ${report.conflicts.length} trùng tên, ${report.missingComments.length} thiếu comment.`,
+    );
+    res.json({ report, state: drawingSyncState });
+  });
+
+  app.get('/api/drawing-sync/excel/export', requireAuth, requireDrawingSyncAccess, async (req: AuthenticatedRequest, res) => {
+    try {
+      const buffer = await buildExcelBuffer(drawingSyncState);
+      const filename = `EI_Drawing_Status_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      recordAudit(req.authUser!.username, 'server_drawing_sync', 'export_excel', 'ok', `Xuất tệp Excel chuẩn ${filename}.`);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi xuất file Excel.' });
+    }
+  });
+
+  app.post(
+    '/api/drawing-sync/excel/import',
+    express.raw({ type: 'application/octet-stream', limit: '15mb' }),
+    requireAuth,
+    requireDrawingSyncAccess,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          res.status(400).json({ error: 'Chưa nhận được nội dung tệp .xlsx.' });
+          return;
+        }
+        drawingSyncState = await parseExcelBuffer(req.body, drawingSyncState);
+        recordAudit(
+          req.authUser!.username,
+          'server_drawing_sync',
+          'import_excel',
+          'ok',
+          `Nhập Excel: ${drawingSyncState.disciplines.length} bộ môn, ${drawingSyncState.rows.length} dòng bản vẽ.`,
+        );
+        res.json(drawingSyncState);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Không đọc được tệp Excel.' });
+      }
+    },
+  );
+
+  app.post('/api/drawing-sync/snapshot/import', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    if (!req.body || typeof req.body !== 'object') {
+      res.status(400).json({ error: 'Dữ liệu snapshot JSON không hợp lệ.' });
+      return;
+    }
+    drawingSyncState = mapPythonSnapshot(req.body as Record<string, unknown>, drawingSyncState);
+    recordAudit(
+      req.authUser!.username,
+      'server_drawing_sync',
+      'import_snapshot',
+      'ok',
+      `Nạp JSON snapshot Python: ${drawingSyncState.disciplines.length} bộ môn, ${drawingSyncState.rows.length} dòng.`,
+    );
+    res.json(drawingSyncState);
   });
 
   const isProd = process.env.NODE_ENV === 'production';
