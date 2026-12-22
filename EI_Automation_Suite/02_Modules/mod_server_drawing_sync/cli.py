@@ -35,7 +35,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.snapshot and Path(args.snapshot).exists():
-        snapshot = SyncSnapshot.from_dict(json.loads(Path(args.snapshot).read_text(encoding="utf-8")))
+        snapshot = SyncSnapshot.from_dict(json.loads(Path(args.snapshot).read_text(encoding="utf-8-sig")))
     elif args.excel:
         snapshot = read_workbook(args.excel)
     else:
