@@ -163,7 +163,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex transition-colors duration-150">
       <aside
         aria-label="Left navigation ribbon"
-        className="group fixed inset-y-0 left-0 z-30 flex w-16 flex-col overflow-hidden border-r border-slate-800 bg-slate-900 text-slate-200 transition-[width,box-shadow] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:w-64 hover:shadow-2xl focus-within:w-64 focus-within:shadow-2xl dark:border-slate-800 dark:bg-slate-950"
+        className="group peer fixed inset-y-0 left-0 z-30 flex w-16 flex-col overflow-hidden border-r border-slate-800 bg-slate-900 text-slate-200 transition-[width,box-shadow] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:w-64 hover:shadow-2xl focus-within:w-64 focus-within:shadow-2xl dark:border-slate-800 dark:bg-slate-950"
       >
         <button
           type="button"
@@ -213,9 +213,9 @@ export default function App() {
         </nav>
       </aside>
 
-      <div className="flex min-h-screen flex-1 flex-col pl-16">
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col pl-16 transition-[padding-left] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] peer-hover:pl-64 peer-focus-within:pl-64">
         <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
-          <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+          <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -252,7 +252,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+        <main className="w-full min-w-0 flex-1 px-4 py-8 sm:px-6 lg:px-8">
           <div key={activeView} className="ei-view-enter">
             {!allowed ? (
               <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">

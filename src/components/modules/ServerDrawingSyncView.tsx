@@ -74,7 +74,9 @@ const COPY = {
     tabExport: 'Xuất file & Nhật ký',
     tabRules: 'Bộ luật & Gợi ý tên',
     tabDisciplines: 'Cấu hình bộ môn',
-    moreMenuAria: 'Tùy chọn nâng cao: Bộ luật và Cấu hình bộ môn',
+    moreMenuAria: 'Thêm thao tác: Nhập dữ liệu, Quét thư mục và Cấu hình',
+    menuSectionData: 'Dữ liệu & Quét',
+    menuSectionConfig: 'Cấu hình',
     loadError: 'Chưa tải được cấu hình đồng bộ bản vẽ.',
     unknownError: 'Đã xảy ra lỗi không xác định.',
     reloaded: 'Đã làm mới dữ liệu theo dõi bản vẽ từ máy chủ.',
@@ -129,7 +131,9 @@ const COPY = {
     tabExport: 'Export & Log',
     tabRules: 'Rules & Suggestions',
     tabDisciplines: 'Discipline Config',
-    moreMenuAria: 'More options: Rules and Discipline Configuration',
+    moreMenuAria: 'More actions: Import, Scan, and Configuration',
+    menuSectionData: 'Data & Scan',
+    menuSectionConfig: 'Configuration',
     loadError: 'Unable to load drawing sync configuration.',
     unknownError: 'An unexpected error occurred.',
     reloaded: 'Drawing tracking data refreshed from server.',
@@ -217,8 +221,8 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
       const btn = moreBtnRef.current;
       if (!btn) return;
       const rect = btn.getBoundingClientRect();
-      const menuWidth = 232;
-      const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12));
+      const menuWidth = 248;
+      const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12));
       setMoreMenuPos({ top: rect.bottom + 6, left });
     }
 
@@ -591,33 +595,6 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
           <button
             type="button"
             disabled={busy}
-            onClick={() => excelInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20 whitespace-nowrap"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            {t.importExcel}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => snapshotInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20 whitespace-nowrap"
-          >
-            <FileJson className="h-3.5 w-3.5" />
-            {t.importSnapshot}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => folderInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20 whitespace-nowrap"
-          >
-            <FolderSearch className="h-3.5 w-3.5" />
-            {t.scanFolder}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
             onClick={handleReload}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20 whitespace-nowrap"
             title={t.reloadTitle}
@@ -632,6 +609,29 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
           >
             <FileSpreadsheet className="h-3.5 w-3.5" />
             {t.exportExcel}
+          </button>
+          <button
+            ref={moreBtnRef}
+            type="button"
+            disabled={busy}
+            onClick={() => setMoreMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            aria-label={t.moreMenuAria}
+            title={t.moreMenuAria}
+            className={`relative inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border text-xs font-medium transition-colors disabled:opacity-50 ${
+              isSecondaryTabActive || moreMenuOpen
+                ? 'border-blue-700 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
+                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20'
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+            {metrics.sugPending > 0 && (
+              <span
+                className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900"
+                aria-hidden="true"
+              />
+            )}
           </button>
         </div>
       </div>
@@ -717,7 +717,7 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
         </div>
       </div>
 
-      {/* Main Navigation Tabs + "..." Menu grouping Rules & Disciplines */}
+      {/* Main Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800">
         <button
           type="button"
@@ -743,44 +743,76 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
           {t.tabExport}
         </button>
 
-        <button
-          ref={moreBtnRef}
-          type="button"
-          onClick={() => setMoreMenuOpen((prev) => !prev)}
-          aria-haspopup="menu"
-          aria-expanded={moreMenuOpen}
-          aria-label={t.moreMenuAria}
-          className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-            isSecondaryTabActive || moreMenuOpen
-              ? 'border-blue-700 bg-blue-50/70 text-blue-700 dark:border-blue-400 dark:bg-blue-950/40 dark:text-blue-300'
-              : 'border-transparent text-slate-600 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-white/20 dark:hover:text-white'
-          }`}
-        >
-          <MoreHorizontal className="h-4 w-4" />
-          {activeTab === 'rules' && (
-            <span>
-              {t.tabRules}
-              {metrics.sugPending > 0 ? ` (${metrics.sugPending})` : ''}
-            </span>
-          )}
-          {activeTab === 'disciplines' && <span>{t.tabDisciplines}</span>}
-          {!isSecondaryTabActive && metrics.sugPending > 0 && (
-            <span className="font-mono tabular-nums text-amber-700 dark:text-amber-400">
-              ({metrics.sugPending})
-            </span>
-          )}
-        </button>
+        {activeTab === 'rules' && (
+          <span className="border-b-2 border-blue-700 px-4 py-2.5 text-xs font-semibold text-blue-700 dark:border-blue-400 dark:text-blue-400 whitespace-nowrap">
+            {t.tabRules}
+            {metrics.sugPending > 0 ? ` (${metrics.sugPending})` : ''}
+          </span>
+        )}
+        {activeTab === 'disciplines' && (
+          <span className="border-b-2 border-blue-700 px-4 py-2.5 text-xs font-semibold text-blue-700 dark:border-blue-400 dark:text-blue-400 whitespace-nowrap">
+            {t.tabDisciplines}
+          </span>
+        )}
       </div>
 
-      {/* Ellipsis dropdown menu via portal */}
+      {/* Header ellipsis dropdown menu via portal */}
       {moreMenuOpen &&
         createPortal(
           <div
             ref={moreMenuRef}
             role="menu"
             style={{ top: moreMenuPos.top, left: moreMenuPos.left }}
-            className="fixed z-50 w-58 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1 shadow-xl"
+            className="fixed z-50 w-[248px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1.5 shadow-xl"
           >
+            <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              {t.menuSectionData}
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                excelInputRef.current?.click();
+              }}
+              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+              {t.importExcel}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                snapshotInputRef.current?.click();
+              }}
+              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
+            >
+              <FileJson className="h-3.5 w-3.5 shrink-0" />
+              {t.importSnapshot}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                folderInputRef.current?.click();
+              }}
+              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
+            >
+              <FolderSearch className="h-3.5 w-3.5 shrink-0" />
+              {t.scanFolder}
+            </button>
+
+            <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
+
+            <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              {t.menuSectionConfig}
+            </div>
             <button
               type="button"
               role="menuitem"
@@ -788,14 +820,14 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
                 setActiveTab('rules');
                 setMoreMenuOpen(false);
               }}
-              className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${
+              className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium transition-colors ${
                 activeTab === 'rules'
                   ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
                   : 'text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
               }`}
             >
-              <span className="inline-flex items-center gap-2">
-                <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="inline-flex items-center gap-2.5">
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
                 {t.tabRules}
               </span>
               {metrics.sugPending > 0 && (
@@ -811,13 +843,13 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
                 setActiveTab('disciplines');
                 setMoreMenuOpen(false);
               }}
-              className={`flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${
+              className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium transition-colors ${
                 activeTab === 'disciplines'
                   ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
                   : 'text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
+              <Layers className="h-3.5 w-3.5 shrink-0" />
               {t.tabDisciplines}
             </button>
           </div>,

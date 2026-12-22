@@ -141,6 +141,12 @@ body {
   display: flex;
   flex-direction: column;
   padding-left: 64px;
+  transition: padding-left 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar:hover ~ .app-main-wrap,
+.sidebar:focus-within ~ .app-main-wrap {
+  padding-left: 256px;
 }
 
 .sidebar-header {
@@ -354,8 +360,7 @@ body {
 
 .content {
   width: 100%;
-  max-width: 1152px;
-  margin: 0 auto;
+  min-width: 0;
   padding: 32px 28px;
   animation: ei-view-enter 220ms var(--ei-ease-out) both;
 }
@@ -524,6 +529,11 @@ tbody tr:hover {
     width: 100%;
     height: auto;
     position: relative;
+  }
+  .app-main-wrap,
+  .sidebar:hover ~ .app-main-wrap,
+  .sidebar:focus-within ~ .app-main-wrap {
+    padding-left: 0;
   }
   .sidebar-header {
     padding: 16px 20px;
@@ -710,8 +720,6 @@ tbody tr:hover {
 
 .topbar-inner {
   width: 100%;
-  max-width: 1152px;
-  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
