@@ -140,6 +140,16 @@ export async function updateDrawingRowStatus(
   });
 }
 
+export async function bulkUpdateDrawingRows(
+  rowIds: string[],
+  status: 'active' | 'ignored' | 'pending_review',
+): Promise<{ updated: number; state: SyncState }> {
+  return syncRequest('/api/drawing-sync/rows/bulk', {
+    method: 'PATCH',
+    body: JSON.stringify({ rowIds, status }),
+  });
+}
+
 export async function upsertRowFromFolderLink(
   discipline: string,
   folderPath: string,
@@ -210,4 +220,37 @@ export async function importPythonSnapshot(snapshotJson: unknown): Promise<SyncS
     method: 'POST',
     body: JSON.stringify(snapshotJson),
   });
+}
+
+export async function downloadDisciplineLauncher(disciplineCode: string): Promise<string> {
+  const safeCode = disciplineCode.trim().toUpperCase();
+  const headers = new Headers();
+  const token = getSessionToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  const res = await fetch(
+    `/api/drawing-sync/disciplines/${encodeURIComponent(safeCode)}/launcher`,
+    { headers },
+  );
+  if (!res.ok) {
+    let msg = `Không tải được file Run_scan_${safeCode}.bat (${res.status}).`;
+    try {
+      const data = await res.json();
+      if (data?.error) msg = data.error;
+    } catch {
+      // Ignore non-JSON error bodies
+    }
+    throw new Error(msg);
+  }
+  const filename = `Run_scan_${safeCode}.bat`;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return filename;
 }

@@ -1,14 +1,5 @@
-import { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  Edit3,
-  EyeOff,
-  Link2,
-  Search,
-  ShieldCheck,
-  X,
-} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Edit3, EyeOff, Search, X } from 'lucide-react';
 import type {
   DrawingRow,
   DrawingStatus,
@@ -25,7 +16,10 @@ interface TrackingTableTabProps {
     rowId: string,
     payload: { status?: DrawingStatus; displayName?: string; folderName?: string },
   ) => Promise<void>;
-  onUpsertFromLink: (folderPath: string) => Promise<void>;
+  onBulkUpdateStatus: (
+    rowIds: string[],
+    status: 'active' | 'ignored' | 'pending_review',
+  ) => Promise<void>;
 }
 
 type StatusFilter = 'all' | 'pending_review' | 'missing_folder' | 'has_missing_comment' | 'ignored';
@@ -33,15 +27,17 @@ type StatusFilter = 'all' | 'pending_review' | 'missing_folder' | 'has_missing_c
 const COPY = {
   vi: {
     searchPlaceholder: 'Tìm mã bản vẽ hoặc tên thư mục...',
+    selectAllTitle: 'Chọn tất cả dòng đang hiển thị',
+    selectRowTitle: 'Chọn dòng bản vẽ',
+    selectedCount: (n: number) => `${n} đã chọn`,
+    approveSelected: 'Approve',
+    ignoreSelected: 'Ignore',
+    clearSelectionTitle: 'Bỏ chọn tất cả',
     filterAll: 'Đang theo dõi',
     filterPending: 'Chờ duyệt',
     filterMissing: 'Thiếu thư mục',
     filterNoComment: 'Mất comment',
     filterIgnored: 'Đã bỏ qua',
-    linkInputLabel: 'Thêm / Cập nhật tên folder đầy đủ từ đường dẫn:',
-    linkInputPlaceholder: 'Dán đường dẫn thư mục hoặc tệp (ví dụ: U:\\02. ELE\\94. F4-PTSC-ELE-DWG-50002-SD_Tên đầy đủ\\IFC\\01. Rev.01\\file.pdf)',
-    linkSubmit: 'Cập nhật tên folder',
-    linkSubmitting: 'Đang xử lý...',
     legendTitle: 'Chú giải ô ngày',
     legendLatest: 'Mới nhất (Vàng)',
     legendOlder: 'Phiên bản cũ (Xanh lá)',
@@ -59,9 +55,8 @@ const COPY = {
     ignoreBtnTitle: 'Bỏ qua dòng này',
     restoreBtn: 'Khôi phục',
     missingPathTitle: 'Thiếu đường dẫn gốc (Comment)',
-    latestShort: 'Mới',
     emptyTitle: 'Không có bản vẽ phù hợp bộ lọc hiện tại',
-    emptyDesc: 'Thử xóa từ khóa tìm kiếm, đổi trạng thái lọc hoặc quét/dán đường dẫn thư mục mới.',
+    emptyDesc: 'Thử xóa từ khóa tìm kiếm, đổi trạng thái lọc hoặc nạp file snapshot mới.',
     inspectorTitle: 'Chi tiết phiên bản bản vẽ',
     closeInspector: 'Đóng chi tiết',
     inspectorPathLabel: 'Đường dẫn gốc (Comment Excel)',
@@ -69,7 +64,7 @@ const COPY = {
     inspectorFileLabel: 'Tệp: ',
     inspectorLenLabel: 'Độ dài đường dẫn: ',
     charsUnit: 'ký tự',
-    longPathNote: ' (Vượt MAX_PATH Windows — Python tự chuyển \\\\?\\)',
+    longPathNote: ' (Vượt MAX_PATH Windows — đã xử lý \\\\?\\)',
     safePathNote: ' (An toàn)',
     inspectorUpRevLabel: 'Đặc quyền Up-Rev: ',
     upRevYes: 'Có — file thường không được ghi đè',
@@ -80,15 +75,17 @@ const COPY = {
   },
   en: {
     searchPlaceholder: 'Search drawing code or folder name...',
+    selectAllTitle: 'Select all visible rows',
+    selectRowTitle: 'Select drawing row',
+    selectedCount: (n: number) => `${n} selected`,
+    approveSelected: 'Approve',
+    ignoreSelected: 'Ignore',
+    clearSelectionTitle: 'Clear selection',
     filterAll: 'Tracking',
     filterPending: 'Pending',
     filterMissing: 'Missing folder',
     filterNoComment: 'No comment',
     filterIgnored: 'Ignored',
-    linkInputLabel: 'Add / Update full folder name from path:',
-    linkInputPlaceholder: 'Paste folder or file path (e.g. U:\\02. ELE\\94. F4-PTSC-ELE-DWG-50002-SD_Full Name\\IFC\\01. Rev.01\\file.pdf)',
-    linkSubmit: 'Update folder name',
-    linkSubmitting: 'Updating...',
     legendTitle: 'Cell legend',
     legendLatest: 'Latest (Yellow)',
     legendOlder: 'Previous (Green)',
@@ -106,9 +103,8 @@ const COPY = {
     ignoreBtnTitle: 'Ignore this row',
     restoreBtn: 'Restore',
     missingPathTitle: 'Missing source path (Comment)',
-    latestShort: 'New',
     emptyTitle: 'No drawings match the current filter',
-    emptyDesc: 'Try clearing the search query, changing the filter, or scanning/pasting a folder path.',
+    emptyDesc: 'Try clearing the search query, changing the filter, or loading a snapshot JSON.',
     inspectorTitle: 'Drawing Revision Details',
     closeInspector: 'Close details',
     inspectorPathLabel: 'Source path (Excel Comment)',
@@ -116,7 +112,7 @@ const COPY = {
     inspectorFileLabel: 'File: ',
     inspectorLenLabel: 'Path length: ',
     charsUnit: 'chars',
-    longPathNote: ' (Exceeds Windows MAX_PATH — Python auto-prefixes \\\\?\\)',
+    longPathNote: ' (Exceeds Windows MAX_PATH — handled with \\\\?\\)',
     safePathNote: ' (Safe)',
     inspectorUpRevLabel: 'Up-Rev priority: ',
     upRevYes: 'Yes — regular files cannot overwrite',
@@ -132,13 +128,13 @@ export default function TrackingTableTab({
   rows,
   selectedDiscipline,
   onUpdateRow,
-  onUpsertFromLink,
+  onBulkUpdateStatus,
 }: TrackingTableTabProps) {
   const t = COPY[language];
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [folderLinkInput, setFolderLinkInput] = useState('');
-  const [submittingLink, setSubmittingLink] = useState(false);
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [selectedCellInfo, setSelectedCellInfo] = useState<{
     row: DrawingRow;
     cell: RevisionCell;
@@ -146,10 +142,34 @@ export default function TrackingTableTab({
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const disciplineRows = useMemo(() => {
     return rows.filter((r) => r.discipline === selectedDiscipline);
   }, [rows, selectedDiscipline]);
+
+  // Reset selection when switching disciplines
+  useEffect(() => {
+    setSelectedRowIds(new Set());
+  }, [selectedDiscipline]);
+
+  // Prune IDs that disappeared after snapshot reload while keeping valid selections intact
+  useEffect(() => {
+    const validIds = new Set(disciplineRows.map((r) => r.id));
+    setSelectedRowIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [disciplineRows]);
 
   const columns = useMemo(() => {
     const map = new Map<string, { revNumber: number; slotIndex: number; label: string }>();
@@ -192,6 +212,59 @@ export default function TrackingTableTab({
     });
   }, [disciplineRows, search, statusFilter]);
 
+  const visibleSelectedCount = useMemo(() => {
+    let count = 0;
+    for (const row of filteredRows) {
+      if (selectedRowIds.has(row.id)) count += 1;
+    }
+    return count;
+  }, [filteredRows, selectedRowIds]);
+
+  const allVisibleSelected = filteredRows.length > 0 && visibleSelectedCount === filteredRows.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  function handleToggleSelectAllVisible() {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const row of filteredRows) next.delete(row.id);
+      } else {
+        for (const row of filteredRows) next.add(row.id);
+      }
+      return next;
+    });
+  }
+
+  function handleToggleRowSelection(rowId: string) {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowId)) {
+        next.delete(rowId);
+      } else {
+        next.add(rowId);
+      }
+      return next;
+    });
+  }
+
+  async function handleBulkAction(status: 'active' | 'ignored') {
+    const ids = Array.from(selectedRowIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkUpdateStatus(ids, status);
+      setSelectedRowIds(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   async function handleAction(
     rowId: string,
     payload: { status?: DrawingStatus; displayName?: string; folderName?: string },
@@ -207,19 +280,6 @@ export default function TrackingTableTab({
     }
   }
 
-  async function handleLinkSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = folderLinkInput.trim();
-    if (!trimmed) return;
-    setSubmittingLink(true);
-    try {
-      await onUpsertFromLink(trimmed);
-      setFolderLinkInput('');
-    } finally {
-      setSubmittingLink(false);
-    }
-  }
-
   const filters: Array<{ id: StatusFilter; label: string }> = [
     { id: 'all', label: t.filterAll },
     { id: 'pending_review', label: t.filterPending },
@@ -228,23 +288,105 @@ export default function TrackingTableTab({
     { id: 'ignored', label: t.filterIgnored },
   ];
 
+  const totalSelected = selectedRowIds.size;
+  const hasPendingSelected = useMemo(() => {
+    if (selectedRowIds.size === 0) return false;
+    for (const row of disciplineRows) {
+      if (selectedRowIds.has(row.id) && row.status === 'pending_review') {
+        return true;
+      }
+    }
+    return false;
+  }, [disciplineRows, selectedRowIds]);
+
   return (
     <div className="space-y-4">
-      <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
-        {/* Search & status filters */}
-        <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="relative flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t.searchPlaceholder}
-              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
-            />
+      <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        {/* Select-All + Inline Approve/Ignore + Search & status filters */}
+        <div className="flex flex-col gap-3 py-3 pl-3 pr-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-1 flex-wrap items-center gap-2.5 min-w-0 sm:flex-nowrap">
+            <label
+              title={t.selectAllTitle}
+              className={`inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border transition-colors ${
+                allVisibleSelected || someVisibleSelected
+                  ? 'border-blue-700 bg-blue-50 dark:border-blue-400 dark:bg-blue-950/50'
+                  : 'border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-800'
+              }`}
+            >
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={allVisibleSelected}
+                disabled={filteredRows.length === 0 || bulkBusy}
+                onChange={handleToggleSelectAllVisible}
+                aria-label={t.selectAllTitle}
+                className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
+              />
+            </label>
+
+            {totalSelected > 0 && (
+              <div className="flex items-center gap-1.5 shrink-0 ei-view-enter">
+                {hasPendingSelected && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => handleBulkAction('active')}
+                      className="inline-flex h-[32px] items-center gap-1.5 rounded-md bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      {t.approveSelected}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => handleBulkAction('ignored')}
+                      className="inline-flex h-[32px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                      {t.ignoreSelected}
+                    </button>
+                  </>
+                )}
+                <span className="px-1 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  {t.selectedCount(totalSelected)}
+                </span>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setSelectedRowIds(new Set())}
+                  title={t.clearSelectionTitle}
+                  aria-label={t.clearSelectionTitle}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/20 dark:hover:text-white transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="relative flex-1 min-w-[200px] max-w-md transition-all duration-150">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t.searchPlaceholder}
+                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-8 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label={t.cancelTitle}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 shrink-0">
             {filters.map((f) => (
               <button
                 key={f.id}
@@ -261,36 +403,6 @@ export default function TrackingTableTab({
             ))}
           </div>
         </div>
-
-        {/* Add / update full folder name directly from path link */}
-        <form
-          onSubmit={handleLinkSubmit}
-          className="flex flex-col gap-2 bg-slate-50/70 dark:bg-slate-950/50 px-4 py-3 sm:flex-row sm:items-center"
-        >
-          <label
-            htmlFor="folder-link-upsert-input"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0"
-          >
-            <Link2 className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
-            {t.linkInputLabel}
-          </label>
-          <input
-            id="folder-link-upsert-input"
-            type="text"
-            value={folderLinkInput}
-            onChange={(e) => setFolderLinkInput(e.target.value)}
-            placeholder={t.linkInputPlaceholder}
-            className="flex-1 min-w-0 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={submittingLink || !folderLinkInput.trim()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-700 dark:bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 dark:hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Check className="h-3.5 w-3.5" />
-            {submittingLink ? t.linkSubmitting : t.linkSubmit}
-          </button>
-        </form>
       </div>
 
       <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
@@ -327,7 +439,10 @@ export default function TrackingTableTab({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300">
-                  <th className="sticky left-0 z-10 min-w-[360px] max-w-[520px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-4 py-2.5 font-semibold">
+                  <th className="sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-0 py-2.5 text-center">
+                    <span className="sr-only">{t.selectRowTitle}</span>
+                  </th>
+                  <th className="sticky left-12 z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-4 py-2.5 font-semibold">
                     {t.colFolder}
                   </th>
                   <th className="min-w-[155px] border-r border-slate-200 dark:border-slate-800 px-3 py-2.5 font-semibold whitespace-nowrap">
@@ -336,7 +451,7 @@ export default function TrackingTableTab({
                   {columns.map((col) => (
                     <th
                       key={col.label}
-                      className={`min-w-[106px] border-r border-slate-200 dark:border-slate-800 px-2.5 py-2.5 text-center font-mono font-semibold whitespace-nowrap ${
+                      className={`min-w-[96px] border-r border-slate-200 dark:border-slate-800 px-2.5 py-2.5 text-center font-mono font-semibold whitespace-nowrap ${
                         col.slotIndex === 0
                           ? 'bg-stone-200/80 text-stone-900 dark:bg-stone-800/80 dark:text-stone-100'
                           : 'bg-violet-900 text-white dark:bg-violet-950'
@@ -351,12 +466,15 @@ export default function TrackingTableTab({
                 {filteredRows.map((row) => {
                   const isMissing = row.status === 'missing_folder';
                   const isPending = row.status === 'pending_review';
+                  const isSelected = selectedRowIds.has(row.id);
                   const cellBySlot = new Map(row.cells.map((c) => [c.slotLabel, c]));
-                  const rowBgClass = isMissing
-                    ? 'bg-red-50/90 dark:bg-red-950/35'
-                    : isPending
-                      ? 'bg-blue-50/80 dark:bg-blue-950/30'
-                      : 'bg-white dark:bg-slate-900';
+                  const rowBgClass = isSelected
+                    ? 'bg-blue-50 dark:bg-blue-950/45'
+                    : isMissing
+                      ? 'bg-red-50/90 dark:bg-red-950/35'
+                      : isPending
+                        ? 'bg-blue-50/60 dark:bg-blue-950/25'
+                        : 'bg-white dark:bg-slate-900';
 
                   return (
                     <tr
@@ -364,7 +482,21 @@ export default function TrackingTableTab({
                       className={`${rowBgClass} transition-colors hover:bg-slate-300/60 dark:hover:bg-white/20`}
                     >
                       <td
-                        className={`sticky left-0 z-10 min-w-[360px] max-w-[520px] border-r border-slate-200 dark:border-slate-800 px-4 py-2.5 ${rowBgClass}`}
+                        className={`sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 px-0 py-2.5 text-center align-middle ${rowBgClass}`}
+                      >
+                        <div className="flex items-center justify-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            disabled={bulkBusy}
+                            onChange={() => handleToggleRowSelection(row.id)}
+                            aria-label={`${t.selectRowTitle}: ${row.dwgCode || row.displayName}`}
+                            className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
+                          />
+                        </div>
+                      </td>
+                      <td
+                        className={`sticky left-12 z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 px-4 py-2.5 ${rowBgClass}`}
                       >
                         {editingRowId === row.id ? (
                           <div className="space-y-1.5">
@@ -509,8 +641,6 @@ export default function TrackingTableTab({
                             </td>
                           );
                         }
-                        const isLong = cell.fullPath.length >= 260;
-                        const missingComment = !cell.fullPath.trim();
                         return (
                           <td
                             key={col.label}
@@ -523,20 +653,10 @@ export default function TrackingTableTab({
                             <button
                               type="button"
                               onClick={() => setSelectedCellInfo({ row, cell })}
-                              className="flex h-full min-h-[44px] w-full flex-col items-center justify-center gap-0.5 px-2 py-1.5 font-mono tabular-nums text-slate-950 dark:text-slate-50 hover:bg-black/10 dark:hover:bg-white/20 transition-colors"
+                              className="flex h-full min-h-[42px] w-full items-center justify-center px-2 py-1.5 font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-slate-950 dark:text-slate-50 hover:bg-black/10 dark:hover:bg-white/20 transition-colors"
                               title={cell.fullPath || t.missingPathTitle}
                             >
-                              <span className="font-semibold leading-none">{cell.date}</span>
-                              <span className="flex items-center gap-1 text-[10px] leading-none text-slate-800 dark:text-slate-200">
-                                {cell.isLatest && <span>{t.latestShort}</span>}
-                                {cell.isUpRev && (
-                                  <ShieldCheck className="h-3 w-3 text-blue-800 dark:text-blue-300" />
-                                )}
-                                {missingComment && (
-                                  <AlertTriangle className="h-3 w-3 text-red-700 dark:text-red-300" />
-                                )}
-                                {isLong && <span>260+</span>}
-                              </span>
+                              {cell.date}
                             </button>
                           </td>
                         );

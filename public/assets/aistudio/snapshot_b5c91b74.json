@@ -1,0 +1,37 @@
+{
+  "version": "2.0",
+  "generated_at": "",
+  "disciplines": [
+    {
+      "code": "ELE",
+      "label": "Electrical (ELE)",
+      "source_paths": [
+        "W:\04.Public\1.02.1.Engineering\X. Shop Drawing\02. ELE"
+      ],
+      "export_path": "",
+      "extensions": ["pdf"],
+      "issue_folder_keywords": ["IFC"],
+      "drawing_code_prefix": "F4-PTSC-ELE-DWG",
+      "active": true,
+      "sheet_name": "Files_ELE_Updating",
+      "rules": []
+    },
+    {
+      "code": "INS",
+      "label": "Instrumentation (INS)",
+      "source_paths": [
+        "W:\04.Public\1.02.1.Engineering\X. Shop Drawing\05.INS"
+      ],
+      "export_path": "",
+      "extensions": ["pdf"],
+      "issue_folder_keywords": ["IFC"],
+      "drawing_code_prefix": "F4-PTSC-SCA-DWG",
+      "active": true,
+      "sheet_name": "Files_INS_Updating",
+      "rules": []
+    }
+  ],
+  "rows": [],
+  "suggestions": [],
+  "last_scans": []
+}

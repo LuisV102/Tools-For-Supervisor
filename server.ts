@@ -17,6 +17,7 @@ import {
   scanUploadedFilesIntoState,
   upsertRowFromFolderLinkIntoState,
 } from './server/drawingSyncEngine.ts';
+import { buildDisciplineLauncherBat } from './server/launcherGenerator.ts';
 import type {
   DisciplineConfig,
   DrawingRow,
@@ -317,7 +318,9 @@ function isValidConflictMode(value: unknown): value is ExportConflictMode {
 
 function mapPythonSnapshot(raw: Record<string, unknown>, fallback: SyncState): SyncState {
   const rawDiscs = Array.isArray(raw.disciplines) ? raw.disciplines : null;
-  if (!rawDiscs) return fallback;
+  if (!rawDiscs || rawDiscs.length === 0) {
+    throw new Error('File snapshot JSON thiếu danh sách bộ môn (disciplines).');
+  }
 
   const disciplines: DisciplineConfig[] = rawDiscs.map((item) => {
     const d = item as Record<string, unknown>;
@@ -386,23 +389,132 @@ function mapPythonSnapshot(raw: Record<string, unknown>, fallback: SyncState): S
   });
 
   const rawSugs = Array.isArray(raw.suggestions) ? raw.suggestions : [];
-  const suggestions = rawSugs.map((ss, idx) => {
+  const sugByKey = new Map<
+    string,
+    {
+      id: string;
+      discipline: string;
+      group: RuleGroup;
+      pattern: string;
+      isRegex: boolean;
+      frequency: number;
+      maxVariantFreq: number;
+      samples: string[];
+      reason: string;
+      status: 'pending' | 'accepted' | 'rejected';
+    }
+  >();
+  const usedIds = new Set<string>();
+
+  rawSugs.forEach((ss, idx) => {
     const s = ss as Record<string, unknown>;
-    return {
-      id: String(s.id || `sug_imp_${idx}`),
-      discipline: String(s.discipline || 'ELE').toUpperCase(),
-      group: isValidRuleGroup(s.group) ? s.group : 'include',
-      pattern: String(s.pattern || ''),
+    const discipline = String(s.discipline || 'ELE').toUpperCase();
+    const group: RuleGroup = isValidRuleGroup(s.group) ? s.group : 'include';
+    const pattern = String(s.pattern || '');
+    const freq = Number(s.frequency || 0);
+    const samples = Array.isArray(s.samples) ? s.samples.map(String) : [];
+    const baseId = String(s.id || `sug_imp_${idx}`);
+    const status = (s.status === 'accepted' || s.status === 'rejected' ? s.status : 'pending') as
+      | 'pending'
+      | 'accepted'
+      | 'rejected';
+
+    // Python analyzer can emit multiple casing variants with the same hash id (e.g. Up-rev / UP-REV).
+    const dedupKey = `${discipline}:${group}:${normalizeAlnum(pattern) || baseId}`;
+    const existing = sugByKey.get(dedupKey);
+    if (existing) {
+      existing.frequency += freq;
+      if (freq > existing.maxVariantFreq) {
+        existing.pattern = pattern;
+        existing.maxVariantFreq = freq;
+      }
+      for (const sample of samples) {
+        if (existing.samples.length >= 3) break;
+        if (!existing.samples.includes(sample)) existing.samples.push(sample);
+      }
+      if (status === 'accepted') existing.status = 'accepted';
+      return;
+    }
+
+    let uniqueId = baseId;
+    let suffix = 1;
+    while (usedIds.has(uniqueId)) {
+      suffix += 1;
+      uniqueId = `${baseId}_${suffix}`;
+    }
+    usedIds.add(uniqueId);
+
+    sugByKey.set(dedupKey, {
+      id: uniqueId,
+      discipline,
+      group,
+      pattern,
       isRegex: Boolean(s.isRegex ?? s.is_regex),
-      frequency: Number(s.frequency || 0),
-      samples: Array.isArray(s.samples) ? s.samples.map(String) : [],
+      frequency: freq,
+      maxVariantFreq: freq,
+      samples: samples.slice(0, 3),
       reason: String(s.reason || ''),
-      status: (s.status === 'accepted' || s.status === 'rejected' ? s.status : 'pending') as
-        | 'pending'
-        | 'accepted'
-        | 'rejected',
-    };
+      status,
+    });
   });
+
+  const suggestions = Array.from(sugByKey.values()).map(({ maxVariantFreq: _ignored, ...rest }) => rest);
+
+  const rawLastScans = Array.isArray(raw.lastScans ?? raw.last_scans)
+    ? ((raw.lastScans ?? raw.last_scans) as unknown[])
+    : null;
+  const lastScans = rawLastScans
+    ? rawLastScans.map((ls) => {
+        const entry = ls as Record<string, unknown>;
+        return {
+          discipline: String(entry.discipline || '').toUpperCase(),
+          scannedAt: String(entry.scannedAt ?? entry.scanned_at ?? new Date().toISOString()),
+          totalFolders: Number(entry.totalFolders ?? entry.total_folders ?? 0),
+          totalFiles: Number(entry.totalFiles ?? entry.total_files ?? 0),
+          updatedCells: Number(entry.updatedCells ?? entry.updated_cells ?? 0),
+          newPendingRows: Number(entry.newPendingRows ?? entry.new_pending_rows ?? 0),
+          missingFolders: Number(entry.missingFolders ?? entry.missing_folders ?? 0),
+          skippedExcluded: Number(entry.skippedExcluded ?? entry.skipped_excluded ?? 0),
+          longPathsHandled: Number(entry.longPathsHandled ?? entry.long_paths_handled ?? 0),
+          elapsedMs: Number(entry.elapsedMs ?? entry.elapsed_ms ?? 0),
+          unreachableRoots: Array.isArray(entry.unreachableRoots ?? entry.unreachable_roots)
+            ? ((entry.unreachableRoots ?? entry.unreachable_roots) as unknown[]).map(String)
+            : [],
+        };
+      })
+    : fallback.lastScans;
+
+  const isSingleDiscipline = disciplines.length === 1;
+  if (isSingleDiscipline) {
+    const targetCode = disciplines[0].code.toUpperCase();
+    const mergedDisciplines = [
+      ...fallback.disciplines.filter((d) => d.code.toUpperCase() !== targetCode),
+      disciplines[0],
+    ];
+    const mergedRows = [
+      ...fallback.rows.filter((r) => r.discipline.toUpperCase() !== targetCode),
+      ...rows,
+    ];
+    const mergedSuggestions = [
+      ...fallback.suggestions.filter((s) => s.discipline.toUpperCase() !== targetCode),
+      ...suggestions,
+    ];
+    const incomingScans = rawLastScans ? lastScans : [];
+    const mergedLastScans = [
+      ...fallback.lastScans.filter((ls) => ls.discipline.toUpperCase() !== targetCode),
+      ...incomingScans,
+    ];
+
+    return {
+      version: String(raw.version || '2.0'),
+      generatedAt: String(raw.generatedAt ?? raw.generated_at ?? new Date().toISOString()),
+      disciplines: mergedDisciplines,
+      rows: mergedRows,
+      suggestions: mergedSuggestions,
+      lastScans: mergedLastScans,
+      exportHistory: fallback.exportHistory,
+    };
+  }
 
   return {
     version: String(raw.version || '2.0'),
@@ -410,7 +522,7 @@ function mapPythonSnapshot(raw: Record<string, unknown>, fallback: SyncState): S
     disciplines,
     rows,
     suggestions,
-    lastScans: fallback.lastScans,
+    lastScans,
     exportHistory: fallback.exportHistory,
   };
 }
@@ -443,7 +555,19 @@ function isValidRuntimeMode(value: unknown): value is 'intranet' | 'desktop' {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
+  const smallJson = express.json({ limit: '256kb' });
+  const largeJsonRoutes = new Set([
+    '/api/drawing-sync/scan',
+    '/api/drawing-sync/analyze',
+    '/api/drawing-sync/snapshot/import',
+  ]);
+  app.use((req, res, next) => {
+    if (largeJsonRoutes.has(req.path)) {
+      next();
+      return;
+    }
+    smallJson(req, res, next);
+  });
 
   app.get('/api/auth/google/status', (_req, res) => {
     res.json({
@@ -768,7 +892,7 @@ async function startServer(): Promise<void> {
   // =====================================================================
   // Drawing Sync & Status Updating APIs (mod_server_drawing_sync)
   // =====================================================================
-  const largeJson = express.json({ limit: '5mb' });
+  const largeJson = express.json({ limit: '25mb' });
 
   app.get('/api/drawing-sync/state', requireAuth, requireDrawingSyncAccess, (_req, res) => {
     res.json(drawingSyncState);
@@ -871,6 +995,37 @@ async function startServer(): Promise<void> {
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'delete_discipline', 'ok', `Đã xóa bộ môn ${code}.`);
     res.json({ ok: true, state: drawingSyncState });
   });
+
+  app.get(
+    '/api/drawing-sync/disciplines/:code/launcher',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res) => {
+      const rawCode = String(req.params.code || '').trim().toUpperCase();
+      if (!/^[A-Z0-9]{2,12}$/.test(rawCode)) {
+        res.status(400).json({ error: 'Mã bộ môn không hợp lệ.' });
+        return;
+      }
+      const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === rawCode);
+      if (!disc) {
+        res.status(404).json({ error: `Không tìm thấy bộ môn ${rawCode}.` });
+        return;
+      }
+      const { filename, content } = buildDisciplineLauncherBat(disc);
+      recordAudit(
+        req.authUser!.username,
+        'server_drawing_sync',
+        'download_launcher',
+        'ok',
+        `Tải xuống trình quét Windows độc lập: ${filename}.`,
+      );
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(Buffer.from(content, 'utf8'));
+    },
+  );
 
   app.post('/api/drawing-sync/disciplines/:code/rules', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
@@ -1051,6 +1206,40 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.patch('/api/drawing-sync/rows/bulk', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+    const status = req.body?.status;
+    if (status !== 'active' && status !== 'ignored' && status !== 'pending_review') {
+      res.status(400).json({ error: 'Trạng thái cập nhật hàng loạt không hợp lệ.' });
+      return;
+    }
+    const rawIds = Array.isArray(req.body?.rowIds) ? req.body.rowIds : [];
+    const targetIds = new Set<string>(
+      rawIds
+        .slice(0, 5000)
+        .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 160),
+    );
+    if (targetIds.size === 0) {
+      res.status(400).json({ error: 'Chưa chọn dòng bản vẽ nào để cập nhật.' });
+      return;
+    }
+    let updated = 0;
+    for (const row of drawingSyncState.rows) {
+      if (targetIds.has(row.id)) {
+        row.status = status;
+        updated += 1;
+      }
+    }
+    drawingSyncState.generatedAt = new Date().toISOString();
+    recordAudit(
+      req.authUser!.username,
+      'server_drawing_sync',
+      'bulk_update_rows',
+      'ok',
+      `Cập nhật hàng loạt ${updated} dòng bản vẽ -> ${status}.`,
+    );
+    res.json({ updated, state: drawingSyncState });
+  });
+
   app.patch('/api/drawing-sync/rows/:rowId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
     const rowId = String(req.params.rowId || '');
     const row = drawingSyncState.rows.find((r) => r.id === rowId);
@@ -1140,19 +1329,36 @@ async function startServer(): Promise<void> {
   );
 
   app.post('/api/drawing-sync/snapshot/import', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
-    if (!req.body || typeof req.body !== 'object') {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       res.status(400).json({ error: 'Dữ liệu snapshot JSON không hợp lệ.' });
       return;
     }
-    drawingSyncState = mapPythonSnapshot(req.body as Record<string, unknown>, drawingSyncState);
-    recordAudit(
-      req.authUser!.username,
-      'server_drawing_sync',
-      'import_snapshot',
-      'ok',
-      `Nạp JSON snapshot Python: ${drawingSyncState.disciplines.length} bộ môn, ${drawingSyncState.rows.length} dòng.`,
-    );
-    res.json(drawingSyncState);
+    try {
+      drawingSyncState = mapPythonSnapshot(req.body as Record<string, unknown>, drawingSyncState);
+      recordAudit(
+        req.authUser!.username,
+        'server_drawing_sync',
+        'import_snapshot',
+        'ok',
+        `Nạp JSON snapshot Python: ${drawingSyncState.disciplines.length} bộ môn, ${drawingSyncState.rows.length} dòng.`,
+      );
+      res.json(drawingSyncState);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Không đọc được cấu trúc snapshot JSON.' });
+    }
+  });
+
+  app.use('/api', (err: { type?: string; status?: number; message?: string }, _req: Request, res: Response, next: NextFunction) => {
+    const status = typeof err?.status === 'number' ? err.status : 0;
+    if (err?.type === 'entity.too.large' || status === 413) {
+      res.status(413).json({ error: 'Dung lượng dữ liệu gửi lên vượt giới hạn cho phép (tối đa 25MB).' });
+      return;
+    }
+    if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400)) {
+      res.status(400).json({ error: 'Nội dung JSON không hợp lệ hoặc bị lỗi cú pháp.' });
+      return;
+    }
+    next(err);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

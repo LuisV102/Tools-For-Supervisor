@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ChevronRight,
+  Download,
   FileJson,
   FileSpreadsheet,
-  FolderSearch,
   Layers,
   MoreHorizontal,
   Plus,
@@ -12,21 +13,21 @@ import {
 } from 'lucide-react';
 import {
   addRule,
+  bulkUpdateDrawingRows,
   createDiscipline,
   deleteDiscipline,
   deleteRule,
+  downloadDisciplineLauncher,
   downloadExcelWorkbook,
   fetchDrawingSyncState,
   importPythonSnapshot,
   reviewSuggestions,
-  runDrawingScan,
   runPatternAnalysis,
   runSafeExport,
   updateDiscipline,
   updateDrawingRowStatus,
   updateRule,
   uploadExcelWorkbook,
-  upsertRowFromFolderLink,
 } from '../../services/drawingSyncApi';
 import type {
   DisciplineConfig,
@@ -49,6 +50,7 @@ type SyncTab = 'tracking' | 'rules' | 'disciplines' | 'export';
 
 interface ServerDrawingSyncViewProps {
   language: LanguageCode;
+  canDownloadLauncher?: boolean;
 }
 
 const COPY = {
@@ -60,7 +62,15 @@ const COPY = {
       'Quét chỉ mục một lượt, tự phát hiện thư mục bản vẽ mới chờ duyệt, gợi ý quy tắc đặt tên thiết kế và xuất Excel giữ nguyên định dạng.',
     importExcel: 'Nhập Excel (.xlsx)',
     importSnapshot: 'Nạp Snapshot JSON',
-    scanFolder: 'Quét thư mục máy',
+    updateLauncher: 'Update',
+    launcherDownloaded: (filename: string) =>
+      `Đã tải "${filename}". Nhấp đúp file trên Windows để chọn thư mục bản vẽ và lưu JSON.`,
+    bulkUpdated: (count: number, status: 'active' | 'ignored' | 'pending_review') =>
+      status === 'active'
+        ? `Đã duyệt ${count} dòng bản vẽ sang trạng thái Hoạt động.`
+        : status === 'ignored'
+          ? `Đã bỏ qua ${count} dòng bản vẽ đã chọn.`
+          : `Đã cập nhật trạng thái cho ${count} dòng bản vẽ.`,
     reloadTitle: 'Làm mới dữ liệu',
     exportExcel: 'Xuất Excel (.xlsx)',
     close: 'Đóng',
@@ -74,7 +84,7 @@ const COPY = {
     tabExport: 'Xuất file & Nhật ký',
     tabRules: 'Bộ luật & Gợi ý tên',
     tabDisciplines: 'Cấu hình bộ môn',
-    moreMenuAria: 'Thêm thao tác: Nhập dữ liệu, Quét thư mục và Cấu hình',
+    moreMenuAria: 'Thêm thao tác: Nhập dữ liệu, Update và Cấu hình',
     menuSectionData: 'Dữ liệu & Quét',
     menuSectionConfig: 'Cấu hình',
     loadError: 'Chưa tải được cấu hình đồng bộ bản vẽ.',
@@ -82,20 +92,11 @@ const COPY = {
     reloaded: 'Đã làm mới dữ liệu theo dõi bản vẽ từ máy chủ.',
     excelLoaded: (name: string, count: number) =>
       `Đã nạp thành công file Excel "${name}" (${count} dòng bản vẽ).`,
-    scanDone: (
-      disc: string,
-      folders: number,
-      cells: number,
-      pending: number,
-      longPaths: number,
-    ) =>
-      `Đã quét ${disc}: ${folders} thư mục, ${cells} ô cập nhật, ${pending} thư mục mới chờ duyệt, ${longPaths} đường dẫn 260+.`,
-    snapshotLoaded: (name: string) => `Đã nạp snapshot JSON từ lõi Python "${name}".`,
+    snapshotLoaded: (name: string, count: number) =>
+      `Đã nạp snapshot JSON "${name}" (${count} dòng bản vẽ hiện có).`,
     excelExported:
       'Đã xuất file Excel chuẩn giữ nguyên tô màu Vàng/Xanh lá/Đỏ, Comment đường dẫn và công thức Summary.',
     rowUpdated: 'Đã cập nhật dòng bản vẽ và tên folder đầy đủ.',
-    linkCreated: (folder: string) => `Đã thêm mới thư mục chờ duyệt: ${folder}`,
-    linkUpdated: (folder: string) => `Đã cập nhật tên folder đầy đủ: ${folder}`,
     ruleAdded: (val: string, disc: string) => `Đã thêm quy tắc "${val}" cho ${disc}.`,
     ruleUpdated: 'Đã cập nhật quy tắc.',
     ruleDeleted: 'Đã xóa quy tắc khỏi bộ luật.',
@@ -117,7 +118,15 @@ const COPY = {
       'Single-pass indexing, automatic new-folder detection for review, naming rule suggestions, and format-preserving Excel export.',
     importExcel: 'Import Excel (.xlsx)',
     importSnapshot: 'Load Snapshot JSON',
-    scanFolder: 'Scan local folder',
+    updateLauncher: 'Update',
+    launcherDownloaded: (filename: string) =>
+      `Downloaded "${filename}". Double-click it on Windows to pick the drawing folder and save JSON.`,
+    bulkUpdated: (count: number, status: 'active' | 'ignored' | 'pending_review') =>
+      status === 'active'
+        ? `Approved ${count} drawing rows to Active.`
+        : status === 'ignored'
+          ? `Ignored ${count} selected drawing rows.`
+          : `Updated status for ${count} drawing rows.`,
     reloadTitle: 'Refresh data',
     exportExcel: 'Export Excel (.xlsx)',
     close: 'Dismiss',
@@ -131,7 +140,7 @@ const COPY = {
     tabExport: 'Export & Log',
     tabRules: 'Rules & Suggestions',
     tabDisciplines: 'Discipline Config',
-    moreMenuAria: 'More actions: Import, Scan, and Configuration',
+    moreMenuAria: 'More actions: Import, Update, and Configuration',
     menuSectionData: 'Data & Scan',
     menuSectionConfig: 'Configuration',
     loadError: 'Unable to load drawing sync configuration.',
@@ -139,20 +148,11 @@ const COPY = {
     reloaded: 'Drawing tracking data refreshed from server.',
     excelLoaded: (name: string, count: number) =>
       `Loaded Excel workbook "${name}" (${count} drawing rows).`,
-    scanDone: (
-      disc: string,
-      folders: number,
-      cells: number,
-      pending: number,
-      longPaths: number,
-    ) =>
-      `Scanned ${disc}: ${folders} folders, ${cells} cells updated, ${pending} new pending review, ${longPaths} long paths (260+).`,
-    snapshotLoaded: (name: string) => `Loaded Python JSON snapshot "${name}".`,
+    snapshotLoaded: (name: string, count: number) =>
+      `Loaded snapshot JSON "${name}" (${count} drawing rows total).`,
     excelExported:
       'Exported Excel workbook preserving Yellow/Green/Red fills, path comments, and Summary formulas.',
     rowUpdated: 'Updated drawing row and full folder name.',
-    linkCreated: (folder: string) => `Added new pending folder row: ${folder}`,
-    linkUpdated: (folder: string) => `Updated full folder name: ${folder}`,
     ruleAdded: (val: string, disc: string) => `Added rule "${val}" for ${disc}.`,
     ruleUpdated: 'Updated rule.',
     ruleDeleted: 'Removed rule from ruleset.',
@@ -168,7 +168,10 @@ const COPY = {
   },
 } as const;
 
-export default function ServerDrawingSyncView({ language }: ServerDrawingSyncViewProps) {
+export default function ServerDrawingSyncView({
+  language,
+  canDownloadLauncher = false,
+}: ServerDrawingSyncViewProps) {
   const t = COPY[language];
   const [state, setState] = useState<SyncState | null>(null);
   const [selectedDiscipline, setSelectedDiscipline] = useState('ELE');
@@ -178,16 +181,44 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
   const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [updateMenuOpen, setUpdateMenuOpen] = useState(false);
+  const [updateBtnHovered, setUpdateBtnHovered] = useState(false);
+  const [hoveredLauncherCode, setHoveredLauncherCode] = useState<string | null>(null);
   const [moreMenuPos, setMoreMenuPos] = useState<{ top: number; left: number }>({
     top: 0,
     left: 0,
   });
 
   const excelInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotInputRef = useRef<HTMLInputElement | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const updateCloseTimerRef = useRef<number | null>(null);
+
+  function cancelUpdateClose() {
+    if (updateCloseTimerRef.current !== null) {
+      window.clearTimeout(updateCloseTimerRef.current);
+      updateCloseTimerRef.current = null;
+    }
+  }
+
+  function openUpdateMenu() {
+    cancelUpdateClose();
+    setUpdateMenuOpen(true);
+  }
+
+  function scheduleCloseUpdateMenu() {
+    cancelUpdateClose();
+    updateCloseTimerRef.current = window.setTimeout(() => {
+      setUpdateMenuOpen(false);
+      setHoveredLauncherCode(null);
+      updateCloseTimerRef.current = null;
+    }, 150);
+  }
+
+  useEffect(() => {
+    return () => cancelUpdateClose();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -215,7 +246,13 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
   }, [language]);
 
   useEffect(() => {
-    if (!moreMenuOpen) return;
+    if (!moreMenuOpen) {
+      cancelUpdateClose();
+      setUpdateMenuOpen(false);
+      setUpdateBtnHovered(false);
+      setHoveredLauncherCode(null);
+      return;
+    }
 
     function updatePosition() {
       const btn = moreBtnRef.current;
@@ -326,28 +363,14 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
     }
   }
 
-  async function handleScanFolder(e: React.ChangeEvent<HTMLInputElement>) {
-    const fileList = e.target.files;
-    e.target.value = '';
-    if (!fileList || fileList.length === 0 || !currentDiscipline) return;
+  async function handleDownloadLauncher(disciplineCode: string) {
+    setMoreMenuOpen(false);
+    setUpdateMenuOpen(false);
+    setHoveredLauncherCode(null);
     setBusy(true);
     try {
-      const files = Array.from(fileList).map((f) => ({
-        relativePath: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
-        lastModified: f.lastModified,
-      }));
-      const { summary, state: next } = await runDrawingScan(currentDiscipline.code, files);
-      setState(next);
-      setActiveTab('tracking');
-      showInfo(
-        t.scanDone(
-          currentDiscipline.code,
-          summary.totalFolders,
-          summary.updatedCells,
-          summary.newPendingRows,
-          summary.longPathsHandled,
-        ),
-      );
+      const filename = await downloadDisciplineLauncher(disciplineCode);
+      showInfo(t.launcherDownloaded(filename));
     } catch (err) {
       showError(err);
     } finally {
@@ -361,7 +384,8 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
     if (!file) return;
     setBusy(true);
     try {
-      const parsed = JSON.parse(await file.text());
+      const rawText = (await file.text()).replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(rawText);
       const next = await importPythonSnapshot(parsed);
       setState(next);
       if (
@@ -370,7 +394,7 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
       ) {
         setSelectedDiscipline(next.disciplines[0].code);
       }
-      showInfo(t.snapshotLoaded(file.name));
+      showInfo(t.snapshotLoaded(file.name, next.rows.length));
     } catch (err) {
       showError(err);
     } finally {
@@ -403,16 +427,15 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
     }
   }
 
-  async function handleUpsertFromLink(folderPath: string) {
-    if (!currentDiscipline) return;
+  async function handleBulkUpdateStatus(
+    rowIds: string[],
+    status: 'active' | 'ignored' | 'pending_review',
+  ) {
+    if (rowIds.length === 0) return;
     try {
-      const { action, row, state: next } = await upsertRowFromFolderLink(
-        currentDiscipline.code,
-        folderPath,
-      );
+      const { updated, state: next } = await bulkUpdateDrawingRows(rowIds, status);
       setState(next);
-      const label = row.folderName || row.displayName;
-      showInfo(action === 'created' ? t.linkCreated(label) : t.linkUpdated(label));
+      showInfo(t.bulkUpdated(updated, status));
     } catch (err) {
       showError(err);
     }
@@ -564,14 +587,6 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
         type="file"
         accept=".json"
         onChange={handleImportSnapshot}
-        className="hidden"
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        multiple
-        webkitdirectory=""
-        onChange={handleScanFolder}
         className="hidden"
       />
 
@@ -794,19 +809,104 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
               <FileJson className="h-3.5 w-3.5 shrink-0" />
               {t.importSnapshot}
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              disabled={busy}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                folderInputRef.current?.click();
-              }}
-              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
-            >
-              <FolderSearch className="h-3.5 w-3.5 shrink-0" />
-              {t.scanFolder}
-            </button>
+            {canDownloadLauncher && (
+              <div
+                className="relative px-1.5 pt-0.5"
+                onMouseEnter={openUpdateMenu}
+                onMouseLeave={scheduleCloseUpdateMenu}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={updateMenuOpen}
+                  disabled={busy}
+                  onMouseEnter={() => setUpdateBtnHovered(true)}
+                  onMouseLeave={() => setUpdateBtnHovered(false)}
+                  onFocus={() => {
+                    setUpdateBtnHovered(true);
+                    openUpdateMenu();
+                  }}
+                  onBlur={() => setUpdateBtnHovered(false)}
+                  onClick={() => {
+                    cancelUpdateClose();
+                    setUpdateMenuOpen((prev) => !prev);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-full px-3 py-2 text-left text-xs font-bold tracking-tight transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:opacity-50 ${
+                    updateBtnHovered
+                      ? 'scale-[1.03] bg-slate-950 text-white shadow-[0_10px_28px_-8px_rgba(15,23,42,0.55)] ring-1 ring-white/10 dark:bg-white dark:text-slate-950 dark:shadow-[0_10px_28px_-8px_rgba(0,0,0,0.7)]'
+                      : 'text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    {t.updateLauncher}
+                  </span>
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 shrink-0 opacity-70 transition-transform duration-200 ${
+                      updateBtnHovered ? 'translate-x-0.5 opacity-100' : ''
+                    }`}
+                  />
+                </button>
+
+                {updateMenuOpen && (
+                  <div
+                    onMouseEnter={openUpdateMenu}
+                    onMouseLeave={scheduleCloseUpdateMenu}
+                    className={`absolute -top-1 z-[60] ${
+                      moreMenuPos.left < 280 ? 'left-full pl-2' : 'right-full pr-2'
+                    }`}
+                  >
+                    <div
+                      role="menu"
+                      className="w-60 rounded-2xl border border-slate-200/90 bg-white/95 p-2 shadow-2xl dark:border-slate-700/80 dark:bg-slate-900/95 ei-view-enter"
+                    >
+                      <div className="space-y-1">
+                      {state.disciplines.map((d) => {
+                        const isHovered = hoveredLauncherCode === d.code;
+                        const anotherHovered =
+                          hoveredLauncherCode !== null && hoveredLauncherCode !== d.code;
+                        return (
+                          <button
+                            key={d.code}
+                            type="button"
+                            role="menuitem"
+                            disabled={busy}
+                            onMouseEnter={() => setHoveredLauncherCode(d.code)}
+                            onFocus={() => setHoveredLauncherCode(d.code)}
+                            onClick={() => handleDownloadLauncher(d.code)}
+                            className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-all duration-150 ${
+                              isHovered
+                                ? 'relative z-10 scale-[1.01] bg-slate-950 text-white shadow-md dark:bg-white dark:text-slate-950'
+                                : anotherHovered
+                                  ? 'opacity-45 text-slate-700 dark:text-slate-300'
+                                  : 'text-slate-700 hover:bg-slate-300/70 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
+                            }`}
+                          >
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-semibold">
+                                Run_scan_{d.code}.bat
+                              </div>
+                              <div
+                                className={`truncate text-[10px] ${
+                                  isHovered
+                                    ? 'text-slate-300 dark:text-slate-600'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {d.label}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
 
@@ -863,7 +963,7 @@ export default function ServerDrawingSyncView({ language }: ServerDrawingSyncVie
           rows={state.rows}
           selectedDiscipline={currentDiscipline.code}
           onUpdateRow={handleUpdateRow}
-          onUpsertFromLink={handleUpsertFromLink}
+          onBulkUpdateStatus={handleBulkUpdateStatus}
         />
       )}
 

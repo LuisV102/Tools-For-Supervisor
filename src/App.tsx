@@ -290,7 +290,10 @@ export default function App() {
                 {activeView === 'pdf_splitting' && <PdfSplittingView />}
                 {activeView === 'template_space' && <TemplateSpaceView />}
                 {activeView === 'server_drawing_sync' && (
-                  <ServerDrawingSyncView language={language} />
+                  <ServerDrawingSyncView
+                    language={language}
+                    canDownloadLauncher={permissions.admin_config}
+                  />
                 )}
                 {activeView === 'admin_config' && (
                   <AdminConfigView
