@@ -50,6 +50,7 @@ class DisciplineConfig:
     active: bool = True
     sheet_name: str = ""
     rules: list[RulePattern] = field(default_factory=list)
+    naming_profile: dict[str, Any] | None = None
 
     def resolved_sheet_name(self) -> str:
         return self.sheet_name or f"Files_{self.code.upper()}_Updating"
@@ -61,6 +62,7 @@ class DisciplineConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "DisciplineConfig":
+        raw_profile = data.get("naming_profile")
         return cls(
             code=str(data["code"]).upper(),
             label=str(data.get("label", data["code"])),
@@ -72,6 +74,7 @@ class DisciplineConfig:
             active=bool(data.get("active", True)),
             sheet_name=str(data.get("sheet_name", "")),
             rules=[RulePattern.from_dict(r) for r in data.get("rules", [])],
+            naming_profile=dict(raw_profile) if isinstance(raw_profile, dict) else None,
         )
 
 
@@ -87,12 +90,22 @@ class RevisionCell:
     is_uprev: bool = False
     is_latest: bool = False
     source_modified_iso: str = ""
+    candidate_count: int | None = None
+    merged_from_count: int | None = None
+    stamped_over: bool | None = None
+    overwritten_file_name: str | None = None
+    origin_label: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RevisionCell":
+        cc = data.get("candidate_count")
+        mc = data.get("merged_from_count")
+        so = data.get("stamped_over")
+        ofn = data.get("overwritten_file_name")
+        ol = data.get("origin_label")
         return cls(
             key=str(data["key"]),
             rev_number=int(data["rev_number"]),
@@ -104,6 +117,11 @@ class RevisionCell:
             is_uprev=bool(data.get("is_uprev", False)),
             is_latest=bool(data.get("is_latest", False)),
             source_modified_iso=str(data.get("source_modified_iso", "")),
+            candidate_count=int(cc) if isinstance(cc, int) else None,
+            merged_from_count=int(mc) if isinstance(mc, int) else None,
+            stamped_over=bool(so) if isinstance(so, bool) else None,
+            overwritten_file_name=str(ofn) if isinstance(ofn, str) else None,
+            origin_label=str(ol) if isinstance(ol, str) else None,
         )
 
 

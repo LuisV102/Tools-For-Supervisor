@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import {
   analyzeSuggestionsFromPaths,
+  buildDisciplineNamingProfile,
   buildExcelBuffer,
   buildExportReport,
   createInitialSyncState,
   extractFullFolderNameFromPath,
   normalizeAlnum,
   parseExcelBuffer,
+  resolveDrawingRowCells,
   scanUploadedFilesIntoState,
   upsertRowFromFolderLinkIntoState,
 } from './server/drawingSyncEngine.ts';
@@ -451,25 +453,54 @@ function mapPythonSnapshot(raw: Record<string, unknown>, fallback: SyncState): S
       folderName: String(r.folderName ?? r.folder_name ?? ''),
       displayName: String(r.displayName ?? r.display_name ?? r.folderName ?? r.folder_name ?? ''),
       status: isValidDrawingStatus(r.status) ? r.status : 'active',
-      cells: cells.map((cc) => {
-        const c = cc as Record<string, unknown>;
-        return {
-          key: String(c.key || ''),
-          revNumber: Number(c.revNumber ?? c.rev_number ?? 1),
-          slotLabel: String(c.slotLabel ?? c.slot_label ?? 'Rev01'),
-          slotIndex: Number(c.slotIndex ?? c.slot_index ?? 0),
-          date: String(c.date || ''),
-          fullPath: String(c.fullPath ?? c.full_path ?? ''),
-          fileName: String(c.fileName ?? c.file_name ?? ''),
-          isUpRev: Boolean(c.isUpRev ?? c.is_uprev),
-          isLatest: Boolean(c.isLatest ?? c.is_latest),
-          sourceModifiedIso: String(c.sourceModifiedIso ?? c.source_modified_iso ?? ''),
-        };
-      }),
+      cells: resolveDrawingRowCells(
+        cells.map((cc) => {
+          const c = cc as Record<string, unknown>;
+          return {
+            key: String(c.key || ''),
+            revNumber: Number(c.revNumber ?? c.rev_number ?? 1),
+            slotLabel: String(c.slotLabel ?? c.slot_label ?? 'Rev01'),
+            slotIndex: Number(c.slotIndex ?? c.slot_index ?? 0),
+            date: String(c.date || ''),
+            fullPath: String(c.fullPath ?? c.full_path ?? ''),
+            fileName: String(c.fileName ?? c.file_name ?? ''),
+            isUpRev: Boolean(c.isUpRev ?? c.is_uprev),
+            isLatest: Boolean(c.isLatest ?? c.is_latest),
+            sourceModifiedIso: String(c.sourceModifiedIso ?? c.source_modified_iso ?? ''),
+            candidateCount:
+              typeof (c.candidateCount ?? c.candidate_count) === 'number'
+                ? Number(c.candidateCount ?? c.candidate_count)
+                : undefined,
+            mergedFromCount:
+              typeof (c.mergedFromCount ?? c.merged_from_count) === 'number'
+                ? Number(c.mergedFromCount ?? c.merged_from_count)
+                : undefined,
+            stampedOver:
+              typeof (c.stampedOver ?? c.stamped_over) === 'boolean'
+                ? Boolean(c.stampedOver ?? c.stamped_over)
+                : undefined,
+            overwrittenFileName:
+              typeof (c.overwrittenFileName ?? c.overwritten_file_name) === 'string'
+                ? String(c.overwrittenFileName ?? c.overwritten_file_name)
+                : undefined,
+            originLabel:
+              typeof (c.originLabel ?? c.origin_label) === 'string'
+                ? String(c.originLabel ?? c.origin_label)
+                : undefined,
+          };
+        }),
+      ),
       lastScannedAt: String(r.lastScannedAt ?? r.last_scanned_at ?? new Date().toISOString()),
       notes: String(r.notes || ''),
     };
   });
+
+  // Always compute/refresh empirical naming habit profile for every imported discipline
+  for (const disc of disciplines) {
+    disc.namingProfile = buildDisciplineNamingProfile(
+      rows.filter((r) => r.discipline.toUpperCase() === disc.code.toUpperCase()),
+    );
+  }
 
   const rawSugs = Array.isArray(raw.suggestions) ? raw.suggestions : [];
   const sugByKey = new Map<

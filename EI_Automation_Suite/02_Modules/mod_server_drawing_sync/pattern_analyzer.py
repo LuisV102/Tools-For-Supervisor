@@ -6,13 +6,15 @@ import hashlib
 import re
 from collections import defaultdict
 
+from datetime import datetime, timezone
 from .indexer import IndexedRoot
-from .models import DisciplineConfig, PatternSuggestion, RuleGroup
+from .matcher import parse_rlm_slot_evidence
+from .models import DisciplineConfig, DrawingRow, PatternSuggestion, RuleGroup
 from .path_utils import normalize_alnum
 
 _REV_STYLE_RE = re.compile(r"(?:^|[\s._-])((?:\d+\.?\s*)?REV[\s._-]*\d+)(?=$|[\s._-])", re.IGNORECASE)
 _RLM_STYLE_RE = re.compile(
-    r"(?:^|[\s._-])((?:0?\d+\.?\s*)?(?:RLMK|RLMU|RLM)(?:[\s._-]*(?:UP[\s._-]*REV|\d+))?)(?=$|[\s._-])",
+    r"(?:^|[\s._-])((?:0?\d+\.?\s*)?(?:RLMK|RLMU|RLM)(?:[\s._-]*(?:UP[\s._-]*REV|\d{1,2}))?)(?=$|[\s._-])",
     re.IGNORECASE,
 )
 _UPREV_STYLE_RE = re.compile(r"(UP[\s._-]*REV)", re.IGNORECASE)
@@ -105,15 +107,24 @@ def analyze_naming_patterns(
                         "uprev",
                         raw_rlm.strip(),
                         sample,
-                        "Phát hiện biến thể Up-Rev cần ưu tiên bảo vệ không bị ghi đè.",
+                        "Phát hiện biến thể Up-Rev (sẽ tự đè tem vào vị trí RLMU3 *).",
                     )
                 else:
-                    add_candidate(
-                        "include",
-                        _normalize_rlm_template(raw_rlm),
-                        sample,
-                        "Phát hiện nhánh đánh dấu RLM/RLMK/RLMU trong hồ sơ thiết kế.",
-                    )
+                    ev = parse_rlm_slot_evidence(sample, name)
+                    if ev["date_format"]:
+                        add_candidate(
+                            "include",
+                            re.sub(r"\d+.*$", "", raw_rlm.strip()),
+                            sample,
+                            f"Phát hiện file gắn ngày ({ev['date_format']}) sau RLM/RLMK/RLMU — đã bỏ qua số ngày khi xếp RLMU 1, 2, 3.",
+                        )
+                    else:
+                        add_candidate(
+                            "include",
+                            _normalize_rlm_template(raw_rlm),
+                            sample,
+                            "Phát hiện nhánh đánh dấu RLM/RLMK/RLMU trong hồ sơ thiết kế.",
+                        )
 
             for match in _UPREV_STYLE_RE.finditer(name):
                 add_candidate(
@@ -170,3 +181,72 @@ def analyze_naming_patterns(
 
     suggestions.sort(key=lambda s: (-s.frequency, s.group, s.pattern.lower()))
     return suggestions
+
+
+def build_discipline_naming_profile(rows: list[DrawingRow]) -> dict[str, object]:
+    """Summarize empirical folder/date naming habits for a discipline."""
+    folder_numbered = 0
+    flat_folder = 0
+    uprev_stamped = 0
+    mixed_unnum_revs = 0
+    over_three_revs = 0
+    date_formats: set[str] = set()
+    prefixes: set[str] = set()
+
+    for row in rows:
+        by_rev: dict[int, list] = defaultdict(list)
+        for cell in row.cells:
+            by_rev[cell.rev_number].append(cell)
+            if cell.is_uprev:
+                uprev_stamped += 1
+            ev = parse_rlm_slot_evidence(cell.full_path or cell.file_name or cell.slot_label, cell.file_name or None)
+            if ev["prefix"]:
+                prefixes.add(str(ev["prefix"]))
+            if ev["date_format"]:
+                date_formats.add(str(ev["date_format"]))
+            if cell.slot_index > 0 and not cell.is_uprev:
+                if ev["folder_slot"] is not None:
+                    folder_numbered += 1
+                elif ev["has_rlm"] or "RLM" in (cell.slot_label or "").upper():
+                    flat_folder += 1
+
+        for rev_cells in by_rev.values():
+            reg = [c for c in rev_cells if c.slot_index > 0 and not c.is_uprev]
+            if any((c.merged_from_count or 0) > 3 for c in reg):
+                over_three_revs += 1
+            has_unnum = any(
+                parse_rlm_slot_evidence(c.full_path or c.file_name, c.file_name or None)["folder_slot"] is None
+                and parse_rlm_slot_evidence(c.full_path or c.file_name, c.file_name or None)["file_slot"] is None
+                and bool(parse_rlm_slot_evidence(c.full_path or c.file_name, c.file_name or None)["has_rlm"])
+                for c in reg
+            )
+            has_num = any(
+                parse_rlm_slot_evidence(c.full_path or c.file_name, c.file_name or None)["folder_slot"] is None
+                and parse_rlm_slot_evidence(c.full_path or c.file_name, c.file_name or None)["file_slot"] is not None
+                for c in reg
+            )
+            if has_unnum and has_num:
+                mixed_unnum_revs += 1
+
+    total = folder_numbered + flat_folder
+    dominant = "unknown"
+    if total > 0:
+        ratio = folder_numbered / total
+        if ratio >= 0.8:
+            dominant = "folder_numbered"
+        elif ratio <= 0.2:
+            dominant = "flat_folder"
+        else:
+            dominant = "mixed"
+
+    return {
+        "dominant_mode": dominant,
+        "folder_numbered_count": folder_numbered,
+        "flat_folder_count": flat_folder,
+        "date_patterns_detected": sorted(date_formats),
+        "prefixes_detected": sorted(prefixes),
+        "mixed_unnumbered_revs": mixed_unnum_revs,
+        "over_three_revs": over_three_revs,
+        "uprev_stamped_count": uprev_stamped,
+        "analyzed_at": datetime.now(timezone.utc).isoformat(),
+    }

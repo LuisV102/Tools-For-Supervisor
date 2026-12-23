@@ -18,6 +18,7 @@ from mod_server_drawing_sync.matcher import (
     is_uprev_marker,
     parse_revision_number,
     recompute_latest_flags,
+    resolve_drawing_row_cells,
     route_revision_slot,
     should_replace_cell,
 )
@@ -73,10 +74,58 @@ class TestMatcherAndSlots(unittest.TestCase):
         self.assertNotEqual(ele_code, ins_code)
 
     def test_rlm_and_uprev_routing(self) -> None:
-        self.assertEqual(route_revision_slot(2, "Rev02/RLMK2/file.pdf", False, "RLMK"), ("Rev02_RLMK2", 2))
-        self.assertEqual(route_revision_slot(3, "Rev03/_RLMU/file.pdf", False, "RLM"), ("Rev03_RLM", 1))
-        self.assertEqual(route_revision_slot(10, "Rev10/RLMK_UpRev/file.pdf", True, "RLMK"), ("Rev10_UpRev", 99))
+        self.assertEqual(route_revision_slot(2, "Rev02/RLMK2/file.pdf", False, "RLMK"), ("Rev02_RLMU2", 2))
+        self.assertEqual(route_revision_slot(3, "Rev03/_RLMU/file.pdf", False, "RLM"), ("Rev03_RLMU1", 1))
+        self.assertEqual(route_revision_slot(10, "Rev10/RLMK_UpRev/file.pdf", True, "RLMK"), ("Rev10_RLMU3", 3))
+        # Folder priority over date digits inside filename (ELE 30001-SD Rev03 regression)
+        self.assertEqual(
+            route_revision_slot(3, r"Rev.03\RLMK\RLMK-2\F4-PTSC-ELE-DWG-30001-SD_Rev03_RLMK_03-07.pdf", False, "RLMU"),
+            ("Rev03_RLMU2", 2),
+        )
+        self.assertEqual(
+            route_revision_slot(3, r"Rev.03\RLMK\RLMK-3\F4-PTSC-ELE-DWG-30001-SD_Rev03_RLMK_17-07.pdf", False, "RLMU"),
+            ("Rev03_RLMU3", 3),
+        )
+        self.assertEqual(
+            route_revision_slot(3, r"Rev.03\RLMK\RLMK-1\F4-PTSC-ELE-DWG-30001-SD_Rev03_RLMK_19-05.pdf", False, "RLMU"),
+            ("Rev03_RLMU1", 1),
+        )
         self.assertTrue(is_uprev_marker("F4-PTSC-ELE-DWG-00001_Up-Rev.pdf"))
+
+    def test_resolve_mixed_flat_folder_dates_and_uprev_stamp(self) -> None:
+        # INS 00003-SD Rev04: _RLMU + _RLMU1 + _RLMU2 ordered chronologically by modified ISO
+        mixed_cells = [
+            RevisionCell("04:1:Rev04_RLM", 4, "Rev04_RLM", 1, "01-12-26", r"U:\INS\Rev04\RLMU\a_RLMU.pdf", "a_RLMU.pdf", False, False, "2026-12-01T09:10:21Z"),
+            RevisionCell("04:1:Rev04_RLMU1", 4, "Rev04_RLMU1", 1, "07-12-26", r"U:\INS\Rev04\RLMU\a_RLMU1.pdf", "a_RLMU1.pdf", False, False, "2026-12-07T02:17:48Z"),
+            RevisionCell("04:2:Rev04_RLMU2", 4, "Rev04_RLMU2", 2, "16-12-26", r"U:\INS\Rev04\RLMU\a_RLMU2.pdf", "a_RLMU2.pdf", False, False, "2026-12-16T09:25:18Z"),
+        ]
+        res_mixed = resolve_drawing_row_cells(mixed_cells)
+        self.assertEqual([(c.slot_label, c.date) for c in res_mixed], [("Rev04_RLMU1", "01-12-26"), ("Rev04_RLMU2", "07-12-26"), ("Rev04_RLMU3", "16-12-26")])
+
+        # Date-stamped YYYYMMDD + DDMMMYY + >3 roll keeps newest 3
+        dated_cells = [
+            RevisionCell("01:20261101:Rev01_RLMU20261101", 1, "Rev01_RLMU20261101", 20261101, "01-11-26", r"U:\INS\Rev01\RLMU\b_RLMU 20261101.pdf", "b_RLMU 20261101.pdf", False, False, "2026-11-01T08:00:00Z"),
+            RevisionCell("01:20261118:Rev01_RLMU20261118", 1, "Rev01_RLMU20261118", 20261118, "18-11-26", r"U:\INS\Rev01\RLMU\b_RLMU 20261118.pdf", "b_RLMU 20261118.pdf", False, False, "2026-11-18T09:44:13Z"),
+            RevisionCell("01:20261211:Rev01_RLMU20261211", 1, "Rev01_RLMU20261211", 20261211, "11-12-26", r"U:\INS\Rev01\RLMU\b_RLMU 20261211.pdf", "b_RLMU 20261211.pdf", False, False, "2026-12-11T04:05:26Z"),
+            RevisionCell("01:2:Rev01_RLMU2", 1, "Rev01_RLMU2", 2, "11-12-26", r"U:\INS\Rev01\RLMU\b_RLMU_20Apr26.pdf", "b_RLMU_20Apr26.pdf", False, False, "2026-12-11T04:14:27Z"),
+        ]
+        res_dated = resolve_drawing_row_cells(dated_cells)
+        self.assertEqual([c.slot_label for c in res_dated], ["Rev01_RLMU1", "Rev01_RLMU2", "Rev01_RLMU3"])
+        self.assertEqual(res_dated[0].date, "18-11-26")
+        self.assertEqual(res_dated[2].merged_from_count, 4)
+
+        # UpRev stamps directly into RLMU3* and records overwritten RLMU3 file
+        stamp_cells = [
+            RevisionCell("03:1:Rev03_RLMK1", 3, "Rev03_RLMK1", 1, "01-06-26", r"U:\ELE\Rev.03\RLMK\RLMK 1\f_RLMK1.pdf", "f_RLMK1.pdf", False, False, "2026-06-01T08:00:00Z"),
+            RevisionCell("03:3:Rev03_RLMK3", 3, "Rev03_RLMK3", 3, "06-08-26", r"U:\ELE\Rev.03\RLMK\RLMK 3\f_RLMK3.pdf", "f_RLMK3.pdf", False, False, "2026-08-06T08:00:00Z"),
+            RevisionCell("03:99:Rev03_UpRev", 3, "Rev03_UpRev", 99, "12-08-26", r"U:\ELE\Rev.03\RLMK\RLMK_UpRev\f_UpRev.pdf", "f_UpRev.pdf", True, False, "2026-08-12T08:00:00Z"),
+        ]
+        res_stamp = resolve_drawing_row_cells(stamp_cells)
+        r3 = next(c for c in res_stamp if c.slot_label == "Rev03_RLMU3")
+        self.assertTrue(r3.is_uprev)
+        self.assertTrue(r3.stamped_over)
+        self.assertEqual(r3.overwritten_file_name, "f_RLMK3.pdf")
+        self.assertTrue(r3.is_latest)
 
     def test_uprev_protection(self) -> None:
         existing = RevisionCell(
@@ -183,7 +232,7 @@ class TestIntegrationAndExporter(unittest.TestCase):
             self.assertIsNotNone(latest)
             assert latest is not None
             self.assertEqual(latest.rev_number, 10)
-            self.assertEqual(latest.slot_label, "Rev10_RLMK2")
+            self.assertEqual(latest.slot_label, "Rev10_RLMU2")
 
             row_missing = next(r for r in updated.rows if r.id == "ele_missing")
             self.assertEqual(row_missing.status, "missing_folder")

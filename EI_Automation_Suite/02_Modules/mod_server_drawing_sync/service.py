@@ -11,9 +11,8 @@ from .matcher import (
     is_file_eligible,
     is_uprev_marker,
     parse_revision_number,
-    recompute_latest_flags,
+    resolve_drawing_row_cells,
     route_revision_slot,
-    should_replace_cell,
 )
 from .models import (
     DisciplineConfig,
@@ -25,7 +24,7 @@ from .models import (
     SyncSnapshot,
 )
 from .path_utils import normalize_alnum
-from .pattern_analyzer import analyze_naming_patterns
+from .pattern_analyzer import analyze_naming_patterns, build_discipline_naming_profile
 
 
 def _default_slot_style(discipline_code: str, existing_rows: list[DrawingRow]) -> str:
@@ -167,7 +166,8 @@ def run_update(
                 row.status = "active"
 
             candidate_files = list(files_by_folder.get(matched_folder_key, []))
-            cell_map = {c.slot_label: c for c in row.cells}
+            candidate_cells: list[RevisionCell] = list(row.cells)
+            seen_paths = {c.full_path.lower(): idx for idx, c in enumerate(candidate_cells) if c.full_path}
 
             for fl in candidate_files:
                 if not file_belongs_to_row(fl, row):
@@ -185,6 +185,7 @@ def run_update(
                     text=fl.relative_path,
                     is_uprev=is_uprev,
                     existing_slot_style=slot_style,
+                    file_name=fl.name,
                 )
                 incoming = RevisionCell(
                     key=f"{rev_num:02d}:{slot_idx}:{slot_label}",
@@ -197,17 +198,26 @@ def run_update(
                     is_uprev=is_uprev,
                     source_modified_iso=fl.mtime_iso,
                 )
-                existing = cell_map.get(slot_label)
-                if should_replace_cell(existing, incoming):
-                    cell_map[slot_label] = incoming
+                p_key = fl.display_path.lower()
+                if p_key in seen_paths:
+                    idx_existing = seen_paths[p_key]
+                    if (incoming.source_modified_iso or "") > (candidate_cells[idx_existing].source_modified_iso or ""):
+                        candidate_cells[idx_existing] = incoming
+                else:
+                    seen_paths[p_key] = len(candidate_cells)
+                    candidate_cells.append(incoming)
+
+            prev_by_slot = {c.slot_label: c for c in row.cells}
+            next_cells = resolve_drawing_row_cells(candidate_cells)
+            for nc in next_cells:
+                pc = prev_by_slot.get(nc.slot_label)
+                if pc is None or pc.full_path != nc.full_path or pc.date != nc.date or pc.is_uprev != nc.is_uprev:
                     updated_cells_count += 1
 
-            row.cells = sorted(
-                cell_map.values(),
-                key=lambda c: (c.rev_number, c.slot_index, c.slot_label),
-            )
-            recompute_latest_flags(row.cells)
+            row.cells = next_cells
             row.last_scanned_at = now_iso
+
+        disc.naming_profile = build_discipline_naming_profile(disc_rows)
 
         if auto_analyze and reachable_any:
             new_suggestions.extend(analyze_naming_patterns(roots, disc))

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Edit3, EyeOff, Search, X } from 'lucide-react';
+import { Check, EyeOff, Search, X } from 'lucide-react';
 import type {
   DrawingRow,
   DrawingStatus,
@@ -44,7 +44,9 @@ const COPY = {
     legendOlder: 'Phiên bản cũ (Xanh lá)',
     legendPending: 'Mới phát hiện · Chờ duyệt',
     legendMissing: 'Thiếu thư mục',
+    legendStamped: '* Up-Rev đè tem RLMU3',
     rowsUnit: 'dòng',
+    horizontalScrollLabel: 'Thanh cuộn ngang bảng bản vẽ',
     colFolder: 'Mã / Tên bản vẽ (Full Folder)',
     colStatus: 'Trạng thái',
     noDwgCode: 'Không có mã DWG',
@@ -67,9 +69,13 @@ const COPY = {
     charsUnit: 'ký tự',
     longPathNote: ' (Vượt MAX_PATH Windows — đã xử lý \\\\?\\)',
     safePathNote: ' (An toàn)',
-    inspectorUpRevLabel: 'Đặc quyền Up-Rev: ',
-    upRevYes: 'Có — file thường không được ghi đè',
+    inspectorUpRevLabel: 'Đè tem Up-Rev (*): ',
+    upRevYes: 'Có — đã gán vào RLMU3 (file thường không được ghi đè)',
     upRevNo: 'Không',
+    inspectorOverwrittenLabel: 'Đã đè lên tệp cũ: ',
+    inspectorMergedLabel: 'Gộp / chọn mới nhất: ',
+    mergedDetail: (n: number) => `Đã gộp 3 mốc mới nhất từ ${n} file trong Rev này`,
+    candidateDetail: (n: number) => `Đã chọn bản modified mới nhất trong ${n} file cùng vị trí`,
     inspectorVerLabel: 'Phiên bản: ',
     verLatest: 'Mới nhất (tô Vàng)',
     verOld: 'Phiên bản cũ (tô Xanh lá)',
@@ -92,7 +98,9 @@ const COPY = {
     legendOlder: 'Previous (Green)',
     legendPending: 'New · Pending review',
     legendMissing: 'Missing folder',
+    legendStamped: '* Up-Rev stamped on RLMU3',
     rowsUnit: 'rows',
+    horizontalScrollLabel: 'Horizontal scroll bar for drawing table',
     colFolder: 'Drawing Code / Full Folder Name',
     colStatus: 'Status',
     noDwgCode: 'No DWG code',
@@ -115,14 +123,33 @@ const COPY = {
     charsUnit: 'chars',
     longPathNote: ' (Exceeds Windows MAX_PATH — handled with \\\\?\\)',
     safePathNote: ' (Safe)',
-    inspectorUpRevLabel: 'Up-Rev priority: ',
-    upRevYes: 'Yes — regular files cannot overwrite',
+    inspectorUpRevLabel: 'Up-Rev stamp (*): ',
+    upRevYes: 'Yes — placed in RLMU3 (regular files cannot overwrite)',
     upRevNo: 'No',
+    inspectorOverwrittenLabel: 'Stamped over: ',
+    inspectorMergedLabel: 'Merged / latest pick: ',
+    mergedDetail: (n: number) => `Kept 3 newest milestones from ${n} files in this Rev`,
+    candidateDetail: (n: number) => `Picked latest modified file out of ${n} candidates`,
     inspectorVerLabel: 'Version: ',
     verLatest: 'Latest (Yellow fill)',
     verOld: 'Previous (Green fill)',
   },
 } as const;
+
+function splitDrawingDisplayName(rawName: string): { codeLine: string; detailLine: string } {
+  const trimmed = rawName.trim();
+  if (!trimmed) return { codeLine: '', detailLine: '' };
+  const match = trimmed.match(/^(.*?[-_\s]SD)(?=$|[\s_-])/i);
+  if (!match) {
+    return { codeLine: trimmed, detailLine: '' };
+  }
+  const codeLine = match[1].trim();
+  const detailLine = trimmed
+    .slice(match[1].length)
+    .replace(/^[\s_-]+/, '')
+    .trim();
+  return { codeLine, detailLine };
+}
 
 export default function TrackingTableTab({
   language,
@@ -141,10 +168,21 @@ export default function TrackingTableTab({
     row: DrawingRow;
     cell: RevisionCell;
   } | null>(null);
-  const [editingRowId, setEditingRowId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [isToolbarStuck, setIsToolbarStuck] = useState(false);
+  const [scrollMetrics, setScrollMetrics] = useState({
+    hasOverflowX: false,
+    scrollWidth: 0,
+    scrollbarGap: 0,
+    isScrolledRight: false,
+  });
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const toolbarSentinelRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const bottomScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const scrollSyncSourceRef = useRef<'table' | 'bar' | null>(null);
+  const scrollSyncFrameRef = useRef<number | null>(null);
 
   const disciplineRows = useMemo(() => {
     return rows.filter((r) => r.discipline === selectedDiscipline);
@@ -231,6 +269,114 @@ export default function TrackingTableTab({
     }
   }, [someVisibleSelected]);
 
+  // Detect when toolbar docks flush beneath the sticky h-16 (64px) Drawing Sync header
+  useEffect(() => {
+    const sentinel = toolbarSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setIsToolbarStuck(!entry.isIntersecting && entry.boundingClientRect.top <= 64);
+      },
+      { threshold: 0, rootMargin: '-64px 0px 0px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, []);
+
+  // Measure horizontal overflow & vertical scrollbar width to keep sticky bottom scrollbar pixel-exact
+  useEffect(() => {
+    const container = tableScrollRef.current;
+    const table = tableRef.current;
+    if (!container) return;
+
+    const measure = () => {
+      const hasOverflowX = container.scrollWidth > container.clientWidth + 1;
+      const scrollbarGap = Math.max(0, container.offsetWidth - container.clientWidth);
+      const isScrolledRight = container.scrollLeft > 2;
+      setScrollMetrics((prev) =>
+        prev.hasOverflowX === hasOverflowX &&
+        prev.scrollWidth === container.scrollWidth &&
+        prev.scrollbarGap === scrollbarGap &&
+        prev.isScrolledRight === isScrolledRight
+          ? prev
+          : {
+              hasOverflowX,
+              scrollWidth: container.scrollWidth,
+              scrollbarGap,
+              isScrolledRight,
+            },
+      );
+      if (bottomScrollRef.current && bottomScrollRef.current.scrollLeft !== container.scrollLeft) {
+        bottomScrollRef.current.scrollLeft = container.scrollLeft;
+      }
+    };
+
+    measure();
+    window.addEventListener('resize', measure);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(container);
+      if (table) ro.observe(table);
+    }
+
+    return () => {
+      window.removeEventListener('resize', measure);
+      ro?.disconnect();
+    };
+  }, [columns.length, filteredRows.length, statusFilter, selectedDiscipline]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSyncFrameRef.current !== null) {
+        window.cancelAnimationFrame(scrollSyncFrameRef.current);
+      }
+    };
+  }, []);
+
+  function scheduleClearSyncSource() {
+    if (scrollSyncFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollSyncFrameRef.current);
+    }
+    scrollSyncFrameRef.current = window.requestAnimationFrame(() => {
+      scrollSyncSourceRef.current = null;
+      scrollSyncFrameRef.current = null;
+    });
+  }
+
+  function handleTableScroll() {
+    const container = tableScrollRef.current;
+    if (!container) return;
+    const nextScrolledRight = container.scrollLeft > 2;
+    setScrollMetrics((prev) =>
+      prev.isScrolledRight === nextScrolledRight
+        ? prev
+        : { ...prev, isScrolledRight: nextScrolledRight },
+    );
+    if (scrollSyncSourceRef.current === 'bar') return;
+    scrollSyncSourceRef.current = 'table';
+    if (bottomScrollRef.current) {
+      bottomScrollRef.current.scrollLeft = container.scrollLeft;
+    }
+    scheduleClearSyncSource();
+  }
+
+  function handleBottomScroll() {
+    const bar = bottomScrollRef.current;
+    const container = tableScrollRef.current;
+    if (!bar || !container || scrollSyncSourceRef.current === 'table') return;
+    scrollSyncSourceRef.current = 'bar';
+    container.scrollLeft = bar.scrollLeft;
+    const nextScrolledRight = bar.scrollLeft > 2;
+    setScrollMetrics((prev) =>
+      prev.isScrolledRight === nextScrolledRight
+        ? prev
+        : { ...prev, isScrolledRight: nextScrolledRight },
+    );
+    scheduleClearSyncSource();
+  }
+
   function handleToggleSelectAllVisible() {
     setSelectedRowIds((prev) => {
       const next = new Set(prev);
@@ -274,9 +420,6 @@ export default function TrackingTableTab({
     setBusyRowId(rowId);
     try {
       await onUpdateRow(rowId, payload);
-      if (payload.displayName !== undefined || payload.folderName !== undefined) {
-        setEditingRowId(null);
-      }
     } finally {
       setBusyRowId(null);
     }
@@ -301,12 +444,23 @@ export default function TrackingTableTab({
     return false;
   }, [disciplineRows, selectedRowIds]);
 
+  const frozenEdgeShadow = scrollMetrics.isScrolledRight
+    ? 'shadow-[4px_0_10px_-4px_rgba(15,23,42,0.16)] dark:shadow-[4px_0_12px_-4px_rgba(0,0,0,0.65)]'
+    : '';
+
   return (
-    <div className="space-y-4">
-      <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+    <div className="space-y-2.5">
+      <div ref={toolbarSentinelRef} className="h-0 w-full pointer-events-none" aria-hidden="true" />
+      <div
+        className={`sticky top-16 z-20 border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm transition-shadow duration-150 ${
+          isToolbarStuck
+            ? 'shadow-[0_6px_16px_-10px_rgba(15,23,42,0.28)] dark:shadow-[0_8px_18px_-10px_rgba(0,0,0,0.75)]'
+            : ''
+        }`}
+      >
         {/* Select-All + Inline Approve/Ignore + Search & status filters */}
-        <div className="flex flex-col gap-3 py-3 pl-3 pr-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-1 flex-wrap items-center gap-2.5 min-w-0 sm:flex-nowrap">
+        <div className="flex flex-col gap-2 py-1.5 pl-3 pr-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-1 flex-wrap items-center gap-2 min-w-0 sm:flex-nowrap">
             {canReviewRows && (
               <label
                 title={t.selectAllTitle}
@@ -336,7 +490,7 @@ export default function TrackingTableTab({
                       type="button"
                       disabled={bulkBusy}
                       onClick={() => handleBulkAction('active')}
-                      className="inline-flex h-[32px] items-center gap-1.5 rounded-md bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors whitespace-nowrap disabled:opacity-50"
+                      className="inline-flex h-[30px] items-center gap-1 rounded-md bg-blue-700 px-2.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors whitespace-nowrap disabled:opacity-50"
                     >
                       <Check className="h-3.5 w-3.5 shrink-0" />
                       {t.approveSelected}
@@ -345,7 +499,7 @@ export default function TrackingTableTab({
                       type="button"
                       disabled={bulkBusy}
                       onClick={() => handleBulkAction('ignored')}
-                      className="inline-flex h-[32px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                      className="inline-flex h-[30px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
                     >
                       <EyeOff className="h-3.5 w-3.5 shrink-0" />
                       {t.ignoreSelected}
@@ -369,13 +523,13 @@ export default function TrackingTableTab({
             )}
 
             <div className="relative flex-1 min-w-[200px] max-w-md transition-all duration-150">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t.searchPlaceholder}
-                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-8 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
+                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-8 pr-7 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
               />
               {search && (
                 <button
@@ -390,13 +544,13 @@ export default function TrackingTableTab({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 shrink-0">
+          <div className="flex flex-wrap items-center gap-0.5 rounded-md bg-slate-100 dark:bg-slate-800 p-0.5 shrink-0">
             {filters.map((f) => (
               <button
                 key={f.id}
                 type="button"
                 onClick={() => setStatusFilter(f.id)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`rounded px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                   statusFilter === f.id
                     ? 'bg-white text-slate-950 shadow-sm dark:bg-slate-600 dark:text-white'
                     : 'text-slate-600 hover:bg-slate-200/90 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/20 dark:hover:text-white'
@@ -410,7 +564,7 @@ export default function TrackingTableTab({
       </div>
 
       <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-4 py-2 text-[11px] text-slate-500 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-medium text-slate-900 dark:text-slate-100">
               {t.legendTitle}
@@ -432,195 +586,173 @@ export default function TrackingTableTab({
               <span className="h-3 w-3 bg-red-600 border border-red-700 dark:bg-red-500/60" />
               {t.legendMissing}
             </span>
+            <span className="inline-flex items-center gap-1 font-medium text-violet-800 dark:text-violet-300">
+              {t.legendStamped}
+            </span>
           </div>
           <span className="font-mono tabular-nums">
             {filteredRows.length} {t.rowsUnit}
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          {filteredRows.length > 0 ? (
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300">
-                  {canReviewRows && (
-                    <th className="sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-0 py-2.5 text-center">
-                      <span className="sr-only">{t.selectRowTitle}</span>
-                    </th>
-                  )}
-                  <th
-                    className={`sticky ${canReviewRows ? 'left-12' : 'left-0'} z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-4 py-2.5 font-semibold`}
-                  >
-                    {t.colFolder}
-                  </th>
-                  <th className="min-w-[155px] border-r border-slate-200 dark:border-slate-800 px-3 py-2.5 font-semibold whitespace-nowrap">
-                    {t.colStatus}
-                  </th>
-                  {columns.map((col) => (
+        <div className="relative isolate">
+          <div
+            ref={tableScrollRef}
+            onScroll={handleTableScroll}
+            className={`overflow-auto max-h-[calc(100vh-196px)] min-h-[260px] ${
+              scrollMetrics.hasOverflowX ? 'ei-table-scroll' : ''
+            }`}
+          >
+            {filteredRows.length > 0 ? (
+              <table ref={tableRef} className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="text-slate-700 dark:text-slate-300">
+                    {canReviewRows && (
+                      <th className="sticky top-0 left-0 z-30 w-12 min-w-[48px] max-w-[48px] border-b border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-0 py-2.5 text-center">
+                        <span className="sr-only">{t.selectRowTitle}</span>
+                      </th>
+                    )}
                     <th
-                      key={col.label}
-                      className={`min-w-[96px] border-r border-slate-200 dark:border-slate-800 px-2.5 py-2.5 text-center font-mono font-semibold whitespace-nowrap ${
-                        col.slotIndex === 0
-                          ? 'bg-stone-200/80 text-stone-900 dark:bg-stone-800/80 dark:text-stone-100'
-                          : 'bg-violet-900 text-white dark:bg-violet-950'
-                      }`}
+                      className={`sticky top-0 ${canReviewRows ? 'left-12' : 'left-0'} z-30 min-w-[240px] sm:min-w-[300px] max-w-[440px] border-b border-r border-r-slate-300 dark:border-r-slate-700 border-b-slate-200 dark:border-b-slate-800 bg-slate-100 dark:bg-slate-950 px-4 py-2.5 font-semibold ${frozenEdgeShadow}`}
                     >
-                      {col.label}
+                      {t.colFolder}
                     </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredRows.map((row) => {
-                  const isMissing = row.status === 'missing_folder';
-                  const isPending = row.status === 'pending_review';
-                  const isSelected = selectedRowIds.has(row.id);
-                  const cellBySlot = new Map(row.cells.map((c) => [c.slotLabel, c]));
-                  const rowBgClass = isSelected
-                    ? 'bg-blue-50 dark:bg-blue-950/45'
-                    : isMissing
-                      ? 'bg-red-50/90 dark:bg-red-950/35'
-                      : isPending
-                        ? 'bg-blue-50/60 dark:bg-blue-950/25'
-                        : 'bg-white dark:bg-slate-900';
-
-                  return (
-                    <tr
-                      key={row.id}
-                      className={`${rowBgClass} transition-colors hover:bg-slate-300/60 dark:hover:bg-white/20`}
-                    >
-                      {canReviewRows && (
-                        <td
-                          className={`sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 px-0 py-2.5 text-center align-middle ${rowBgClass}`}
-                        >
-                          <div className="flex items-center justify-center">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              disabled={bulkBusy}
-                              onChange={() => handleToggleRowSelection(row.id)}
-                              aria-label={`${t.selectRowTitle}: ${row.dwgCode || row.displayName}`}
-                              className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
-                            />
-                          </div>
-                        </td>
-                      )}
-                      <td
-                        className={`sticky ${canReviewRows ? 'left-12' : 'left-0'} z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 px-4 py-2.5 ${rowBgClass}`}
+                    <th className="sticky top-0 z-20 w-[92px] min-w-[82px] max-w-[104px] border-b border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-2 py-2.5 text-center font-semibold whitespace-nowrap">
+                      {t.colStatus}
+                    </th>
+                    {columns.map((col) => (
+                      <th
+                        key={col.label}
+                        className={`sticky top-0 z-20 min-w-[96px] border-b border-r border-slate-200 dark:border-slate-800 px-2.5 py-2.5 text-center font-mono font-semibold whitespace-nowrap ${
+                          col.slotIndex === 0
+                            ? 'bg-stone-200 text-stone-900 dark:bg-stone-800 dark:text-stone-100'
+                            : 'bg-violet-900 text-white dark:bg-violet-950'
+                        }`}
                       >
-                        {editingRowId === row.id ? (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-1.5">
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredRows.map((row) => {
+                    const isMissing = row.status === 'missing_folder';
+                    const isPending = row.status === 'pending_review';
+                    const isSelected = selectedRowIds.has(row.id);
+                    const cellBySlot = new Map(row.cells.map((c) => [c.slotLabel, c]));
+                    // Fully opaque fills prevent horizontally scrolled dates from bleeding through frozen columns
+                    const rowBgClass = isSelected
+                      ? 'bg-blue-100 dark:bg-blue-950 group-hover:bg-blue-200 dark:group-hover:bg-blue-900'
+                      : isMissing
+                        ? 'bg-red-50 dark:bg-[#2a1219] group-hover:bg-red-100 dark:group-hover:bg-[#3a1822]'
+                        : isPending
+                          ? 'bg-sky-50 dark:bg-[#0f1f38] group-hover:bg-sky-100 dark:group-hover:bg-[#172c4d]'
+                          : 'bg-white dark:bg-slate-900 group-hover:bg-slate-200 dark:group-hover:bg-slate-800';
+
+                    return (
+                      <tr
+                        key={row.id}
+                        className={`group transition-colors ${rowBgClass}`}
+                      >
+                        {canReviewRows && (
+                          <td
+                            className={`sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 px-0 py-2.5 text-center align-middle transition-colors ${rowBgClass}`}
+                          >
+                            <div className="flex items-center justify-center">
                               <input
-                                type="text"
-                                autoFocus
-                                value={editName}
-                                onChange={(e) => setEditName(e.target.value)}
-                                placeholder={t.editNameHint}
-                                className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 px-2.5 py-1 font-mono text-xs text-slate-900 dark:text-slate-100 focus:border-blue-700 focus:outline-none"
+                                type="checkbox"
+                                checked={isSelected}
+                                disabled={bulkBusy}
+                                onChange={() => handleToggleRowSelection(row.id)}
+                                aria-label={`${t.selectRowTitle}: ${row.dwgCode || row.displayName}`}
+                                className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
                               />
-                              <button
-                                type="button"
-                                disabled={busyRowId === row.id || !editName.trim()}
-                                onClick={() =>
-                                  handleAction(row.id, {
-                                    folderName: editName,
-                                    displayName: editName,
-                                  })
-                                }
-                                className="rounded bg-blue-700 px-2 py-1 text-white hover:bg-blue-800 disabled:opacity-50"
-                                title={t.saveNameTitle}
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingRowId(null)}
-                                className="rounded border border-slate-300 dark:border-slate-600 px-2 py-1 text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-white/20"
-                                title={t.cancelTitle}
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
                             </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {t.editNameHint}
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="space-y-0.5">
+                          </td>
+                        )}
+                        <td
+                          className={`sticky ${canReviewRows ? 'left-12' : 'left-0'} z-10 min-w-[240px] sm:min-w-[300px] max-w-[440px] border-r border-r-slate-300 dark:border-r-slate-700 px-4 py-2 transition-colors ${rowBgClass} ${frozenEdgeShadow}`}
+                        >
+                          {(() => {
+                            const rawName =
+                              row.folderName && row.folderName.length > row.displayName.length
+                                ? row.folderName
+                                : row.displayName;
+                            const { codeLine, detailLine } = splitDrawingDisplayName(rawName);
+                            return (
+                              <div className="space-y-0.5" title={rawName}>
+                                <div
+                                  className={`font-mono text-xs font-semibold leading-snug tracking-tight break-words ${
+                                    isMissing
+                                      ? 'text-red-900 dark:text-red-200'
+                                      : 'text-slate-900 dark:text-slate-100'
+                                  }`}
+                                >
+                                  {codeLine}
+                                </div>
+                                {detailLine && (
+                                  <div
+                                    className={`text-[11px] font-normal leading-snug break-words ${
+                                      isMissing
+                                        ? 'text-red-800/85 dark:text-red-200/85'
+                                        : 'text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {detailLine}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </td>
+
+                      <td className="w-[92px] min-w-[82px] max-w-[104px] border-r border-slate-200 dark:border-slate-800 px-1.5 py-2 text-center align-middle">
+                        <div className="flex flex-col items-center justify-center gap-1">
+                          {row.status === 'active' ? (
+                            <span
+                              title={getDrawingStatusLabel(row.status, language)}
+                              aria-label={getDrawingStatusLabel(row.status, language)}
+                              className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400"
+                            >
+                              <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
+                            </span>
+                          ) : (
                             <div
-                              className={`font-medium leading-snug whitespace-normal break-words ${
+                              className={`text-[11px] font-medium leading-tight whitespace-nowrap ${
                                 isMissing
-                                  ? 'text-red-900 dark:text-red-200'
-                                  : 'text-slate-900 dark:text-slate-100'
+                                  ? 'text-red-700 dark:text-red-300'
+                                  : isPending
+                                    ? 'text-blue-700 dark:text-blue-300'
+                                    : 'text-slate-500 dark:text-slate-400'
                               }`}
                             >
-                              {row.folderName && row.folderName.length > row.displayName.length
-                                ? row.folderName
-                                : row.displayName}
+                              {getDrawingStatusLabel(row.status, language)}
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                              <span>{row.dwgCode || t.noDwgCode}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>{row.rowType}</span>
-                            </div>
-                          </div>
-                        )}
-                      </td>
+                          )}
 
-                      <td className="border-r border-slate-200 dark:border-slate-800 px-3 py-2 align-middle">
-                        <div className="space-y-1.5">
-                          <div
-                            className={`font-medium whitespace-nowrap ${
-                              isMissing
-                                ? 'text-red-700 dark:text-red-300'
-                                : isPending
-                                  ? 'text-blue-700 dark:text-blue-300'
-                                  : row.status === 'ignored'
-                                    ? 'text-slate-500 dark:text-slate-400'
-                                    : 'text-emerald-700 dark:text-emerald-400'
-                            }`}
-                          >
-                            {getDrawingStatusLabel(row.status, language)}
-                          </div>
-
-                          {canReviewRows && (
-                            <div className="flex flex-wrap items-center gap-1">
+                          {canReviewRows && (isPending || row.status === 'ignored') && (
+                            <div className="flex items-center justify-center gap-1">
                               {isPending && (
                                 <button
                                   type="button"
                                   disabled={busyRowId === row.id}
                                   onClick={() => handleAction(row.id, { status: 'active' })}
-                                  className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-800"
+                                  className="inline-flex h-5 w-5 items-center justify-center rounded bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50"
+                                  title={t.approveBtn}
+                                  aria-label={t.approveBtn}
                                 >
                                   <Check className="h-3 w-3" />
-                                  {t.approveBtn}
                                 </button>
                               )}
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingRowId(row.id);
-                                  setEditName(
-                                    row.folderName && row.folderName.length > row.displayName.length
-                                      ? row.folderName
-                                      : row.displayName,
-                                  );
-                                }}
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 px-1.5 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20"
-                                title={t.editBtnTitle}
-                              >
-                                <Edit3 className="h-3 w-3" />
-                              </button>
 
                               {isPending && (
                                 <button
                                   type="button"
                                   disabled={busyRowId === row.id}
                                   onClick={() => handleAction(row.id, { status: 'ignored' })}
-                                  className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-white/20"
+                                  className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-white/20 disabled:opacity-50"
                                   title={t.ignoreBtnTitle}
+                                  aria-label={t.ignoreBtnTitle}
                                 >
                                   <EyeOff className="h-3 w-3" />
                                 </button>
@@ -631,7 +763,7 @@ export default function TrackingTableTab({
                                   type="button"
                                   disabled={busyRowId === row.id}
                                   onClick={() => handleAction(row.id, { status: 'active' })}
-                                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
                                 >
                                   {t.restoreBtn}
                                 </button>
@@ -653,6 +785,19 @@ export default function TrackingTableTab({
                             </td>
                           );
                         }
+                        const tooltipLines = [cell.fullPath || t.missingPathTitle];
+                        if (cell.isUpRev) {
+                          tooltipLines.push(
+                            cell.overwrittenFileName
+                              ? `[Up-Rev *] ${t.inspectorOverwrittenLabel}${cell.overwrittenFileName}`
+                              : `[Up-Rev *] ${t.upRevYes}`,
+                          );
+                        }
+                        if (cell.mergedFromCount && cell.mergedFromCount > 3) {
+                          tooltipLines.push(t.mergedDetail(cell.mergedFromCount));
+                        } else if (cell.candidateCount && cell.candidateCount > 1 && !cell.isUpRev) {
+                          tooltipLines.push(t.candidateDetail(cell.candidateCount));
+                        }
                         return (
                           <td
                             key={col.label}
@@ -666,9 +811,17 @@ export default function TrackingTableTab({
                               type="button"
                               onClick={() => setSelectedCellInfo({ row, cell })}
                               className="flex h-full min-h-[42px] w-full items-center justify-center px-2 py-1.5 font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-slate-950 dark:text-slate-50 hover:bg-black/10 dark:hover:bg-white/20 transition-colors"
-                              title={cell.fullPath || t.missingPathTitle}
+                              title={tooltipLines.join('\n')}
                             >
                               {cell.date}
+                              {cell.isUpRev && (
+                                <span
+                                  aria-label="Up-Rev"
+                                  className="ml-0.5 text-violet-900 dark:text-violet-200"
+                                >
+                                  *
+                                </span>
+                              )}
                             </button>
                           </td>
                         );
@@ -686,7 +839,24 @@ export default function TrackingTableTab({
               <p className="text-xs text-slate-500 dark:text-slate-400">{t.emptyDesc}</p>
             </div>
           )}
+          </div>
         </div>
+
+        {scrollMetrics.hasOverflowX && (
+          <div
+            className="sticky bottom-0 z-20 border-t border-slate-200 dark:border-slate-700 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-sm py-1"
+            style={{ paddingRight: `${scrollMetrics.scrollbarGap}px` }}
+          >
+            <div
+              ref={bottomScrollRef}
+              onScroll={handleBottomScroll}
+              aria-label={t.horizontalScrollLabel}
+              className="ei-sticky-x-scroll overflow-x-auto overflow-y-hidden"
+            >
+              <div style={{ width: `${scrollMetrics.scrollWidth}px`, height: '1px' }} />
+            </div>
+          </div>
+        )}
       </div>
 
       {selectedCellInfo && (
@@ -696,6 +866,7 @@ export default function TrackingTableTab({
               <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
                 {selectedCellInfo.row.dwgCode || selectedCellInfo.row.discipline} ·{' '}
                 {selectedCellInfo.cell.slotLabel} · {selectedCellInfo.cell.date}
+                {selectedCellInfo.cell.isUpRev ? ' *' : ''}
               </div>
               <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-100">
                 {t.inspectorTitle}
@@ -736,6 +907,29 @@ export default function TrackingTableTab({
                 <span className="text-slate-500 dark:text-slate-400">{t.inspectorUpRevLabel}</span>
                 <span>{selectedCellInfo.cell.isUpRev ? t.upRevYes : t.upRevNo}</span>
               </div>
+              {selectedCellInfo.cell.overwrittenFileName && (
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {t.inspectorOverwrittenLabel}
+                  </span>
+                  <span className="font-mono break-all">
+                    {selectedCellInfo.cell.overwrittenFileName}
+                  </span>
+                </div>
+              )}
+              {((selectedCellInfo.cell.mergedFromCount || 0) > 3 ||
+                (selectedCellInfo.cell.candidateCount || 0) > 1) && (
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {t.inspectorMergedLabel}
+                  </span>
+                  <span>
+                    {(selectedCellInfo.cell.mergedFromCount || 0) > 3
+                      ? t.mergedDetail(selectedCellInfo.cell.mergedFromCount!)
+                      : t.candidateDetail(selectedCellInfo.cell.candidateCount!)}
+                  </span>
+                </div>
+              )}
               <div>
                 <span className="text-slate-500 dark:text-slate-400">{t.inspectorVerLabel}</span>
                 <span>{selectedCellInfo.cell.isLatest ? t.verLatest : t.verOld}</span>

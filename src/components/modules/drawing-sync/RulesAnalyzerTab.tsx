@@ -65,6 +65,17 @@ const COPY = {
     saveTitle: 'Lưu thay đổi',
     cancelTitle: 'Hủy',
     deleteTitle: 'Xóa quy tắc',
+    habitTitle: 'Thói quen đặt tên đã nhận diện',
+    habitModeFolder: 'Thư mục con đánh số (RLMK/RLMU 1..3)',
+    habitModeFlat: 'Thư mục chung phẳng (xếp theo modified)',
+    habitModeMixed: 'Hỗn hợp (thư mục số & phẳng)',
+    habitModeUnknown: 'Chưa đủ dữ liệu',
+    habitPrefixes: 'Tiền tố:',
+    habitDates: 'Ngày sau RLMU (đã lọc bỏ):',
+    habitUpRev: 'Up-Rev đè tem RLMU3 *:',
+    habitMixed: 'Rev trộn tên:',
+    habitOver3: 'Rev >3 file (đã gộp 3 mới nhất):',
+    habitNone: 'Không phát hiện',
   },
   en: {
     modeAuto: 'Auto Analyze (Machine)',
@@ -100,6 +111,17 @@ const COPY = {
     saveTitle: 'Save changes',
     cancelTitle: 'Cancel',
     deleteTitle: 'Delete rule',
+    habitTitle: 'Detected Naming Habit Profile',
+    habitModeFolder: 'Numbered subfolders (RLMK/RLMU 1..3)',
+    habitModeFlat: 'Flat shared folder (ranked by modified)',
+    habitModeMixed: 'Mixed (numbered & flat folders)',
+    habitModeUnknown: 'Not enough data',
+    habitPrefixes: 'Prefixes:',
+    habitDates: 'Date tokens after RLMU (ignored):',
+    habitUpRev: 'Up-Rev stamped on RLMU3 *:',
+    habitMixed: 'Mixed unnumbered Revs:',
+    habitOver3: 'Revs >3 files (kept newest 3):',
+    habitNone: 'None',
   },
 } as const;
 
@@ -263,6 +285,63 @@ export default function RulesAnalyzerTab({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">{t.autoDesc}</p>
           </div>
+
+          {discipline.namingProfile && (
+            <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-5 py-3 text-xs space-y-1.5">
+              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                {t.habitTitle}:{' '}
+                <span className="font-medium text-blue-700 dark:text-blue-400">
+                  {discipline.namingProfile.dominantMode === 'folder_numbered'
+                    ? t.habitModeFolder
+                    : discipline.namingProfile.dominantMode === 'flat_folder'
+                      ? t.habitModeFlat
+                      : discipline.namingProfile.dominantMode === 'mixed'
+                        ? t.habitModeMixed
+                        : t.habitModeUnknown}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                <span>
+                  {t.habitPrefixes}{' '}
+                  <span className="font-mono text-slate-900 dark:text-slate-200">
+                    {discipline.namingProfile.prefixesDetected.length > 0
+                      ? discipline.namingProfile.prefixesDetected.join(', ')
+                      : t.habitNone}
+                  </span>
+                </span>
+                <span>
+                  {t.habitDates}{' '}
+                  <span className="font-mono text-slate-900 dark:text-slate-200">
+                    {discipline.namingProfile.datePatternsDetected.length > 0
+                      ? discipline.namingProfile.datePatternsDetected.join(', ')
+                      : t.habitNone}
+                  </span>
+                </span>
+                <span>
+                  {t.habitUpRev}{' '}
+                  <span className="font-mono tabular-nums text-violet-800 dark:text-violet-300">
+                    {discipline.namingProfile.upRevStampedCount}
+                  </span>
+                </span>
+                {discipline.namingProfile.mixedUnnumberedRevs > 0 && (
+                  <span>
+                    {t.habitMixed}{' '}
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
+                      {discipline.namingProfile.mixedUnnumberedRevs}
+                    </span>
+                  </span>
+                )}
+                {discipline.namingProfile.overThreeRevs > 0 && (
+                  <span>
+                    {t.habitOver3}{' '}
+                    <span className="font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                      {discipline.namingProfile.overThreeRevs}
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4">
             <label

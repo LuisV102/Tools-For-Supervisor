@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import type {
   DisciplineConfig,
+  DisciplineNamingProfile,
   DrawingRow,
   DrawingStatus,
   ExportConflict,
@@ -10,6 +11,7 @@ import type {
   ExportDisciplineStats,
   ExportMissingComment,
   ExportReport,
+  NamingHabitMode,
   PatternSuggestion,
   RevisionCell,
   RuleGroup,
@@ -23,10 +25,19 @@ const REV_TOKEN_RE = /(?<![A-Z0-9])REV[\s._-]*0*(\d+)(?![0-9])/gi;
 const DWG_SIMPLE_RE = /DWG[\s._-]*0*(\d+)/i;
 const DWG_FULL_RE = /([A-Z0-9]+(?:-[A-Z0-9]+)*-DWG-\d+|DWG[\s._-]*\d+)/i;
 const UPREV_RE = /(?:UP[\s._-]*REV)/i;
-const RLM_VARIANT_RE = /(?<![A-Z0-9])(RLMK|RLMU|RLM)[\s._-]*0*(\d+)?(?![0-9])/gi;
+const RLM_PRESENT_RE = /(?<![A-Z0-9])(RLMK|RLMU|RLM)(?![A-Z0-9])/i;
+const RLM_FOLDER_SLOT_RE = /^(?:0?\d+\.\s*)?(RLMK|RLMU|RLM)[\s._-]*0*([1-9]\d?)(?:[\s._-].*)?$/i;
+const RLM_FOLDER_PREFIX_NUM_RE = /^0?([1-9]\d?)[\s._-]+(RLMK|RLMU|RLM)(?:[\s._-].*)?$/i;
+const RLM_AFTER_RE = /(?<![A-Z0-9])(RLMK|RLMU|RLM)([\s._-]*[A-Za-z0-9./-]{0,24})/gi;
 const REV_STYLE_RE = /(?:^|[\s._/-])((?:\d+\.?\s*)?REV[\s._-]*\d+)(?=$|[\s._/-])/gi;
-const RLM_STYLE_RE = /(?:^|[\s._/-])((?:0?\d+\.?\s*)?(?:RLMK|RLMU|RLM)(?:[\s._-]*(?:UP[\s._-]*REV|\d+))?)(?=$|[\s._/-])/gi;
+const RLM_STYLE_RE = /(?:^|[\s._/-])((?:0?\d+\.?\s*)?(?:RLMK|RLMU|RLM)(?:[\s._-]*(?:UP[\s._-]*REV|\d{1,2}))?)(?=$|[\s._/-])/gi;
 const PREFIX_TOKEN_RE = /([A-Z0-9]{2,}(?:-[A-Z0-9]{2,})+)/gi;
+
+const DATE_YYYYMMDD_RE = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![0-9])/;
+const DATE_YYYY_MM_DD_RE = /^(?:19|20)\d{2}[-_./](?:0?[1-9]|1[0-2])[-_./](?:0?[1-9]|[12]\d|3[01])(?![0-9])/;
+const DATE_DDMMMYY_RE = /^(?:0?[1-9]|[12]\d|3[01])(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}(?:\d{2})?(?![A-Z0-9])/i;
+const DATE_DD_MM_YY_RE = /^(?:0?[1-9]|[12]\d|3[01])[-_./](?:0?[1-9]|1[0-2])[-_./](?:\d{2}|\d{4})(?![0-9])/;
+const DATE_DD_MM_RE = /^(?:0?[1-9]|[12]\d|3[01])[-_./](?:0?[1-9]|1[0-2])(?![0-9])/;
 
 const EXCLUSION_HINTS: Array<{ keyword: string; reason: string }> = [
   { keyword: 'Check List', reason: 'Thường là bảng kiểm nội bộ, không phải bản vẽ phát hành.' },
@@ -78,35 +89,392 @@ function formatRevPrefix(revNumber: number): string {
   return `Rev${String(revNumber).padStart(2, '0')}`;
 }
 
+export function detectDateFormatToken(afterRlmRaw: string): string | null {
+  const cleaned = afterRlmRaw.replace(/^[\s._-]+/, '');
+  if (!cleaned) return null;
+  if (DATE_YYYYMMDD_RE.test(cleaned)) return 'YYYYMMDD';
+  if (DATE_YYYY_MM_DD_RE.test(cleaned)) return 'YYYY-MM-DD';
+  if (DATE_DDMMMYY_RE.test(cleaned)) return 'DDMMMYY';
+  if (DATE_DD_MM_YY_RE.test(cleaned)) return 'DD-MM-YY';
+  if (DATE_DD_MM_RE.test(cleaned)) return 'DD-MM';
+  return null;
+}
+
+export interface RlmSlotEvidence {
+  hasRlm: boolean;
+  folderSlot: number | null;
+  fileSlot: number | null;
+  dateFormat: string | null;
+  prefix: 'RLMK' | 'RLMU' | 'RLM' | null;
+}
+
+export function parseRlmSlotEvidence(fullPathOrRel: string, fileNameInput?: string): RlmSlotEvidence {
+  const norm = (fullPathOrRel || '').replace(/\\/g, '/');
+  const parts = norm.split('/').filter(Boolean);
+  const fileName = fileNameInput || (parts.length > 0 ? parts[parts.length - 1] : '');
+  const dirSegments = fileNameInput
+    ? parts
+    : parts.length > 1
+      ? parts.slice(0, -1)
+      : [];
+
+  let folderSlot: number | null = null;
+  let folderPrefix: 'RLMK' | 'RLMU' | 'RLM' | null = null;
+  let hasRlm = false;
+
+  for (let i = dirSegments.length - 1; i >= 0; i -= 1) {
+    const seg = dirSegments[i].trim();
+    if (!seg) continue;
+    const m1 = RLM_FOLDER_SLOT_RE.exec(seg);
+    if (m1) {
+      hasRlm = true;
+      const n = Number(m1[2]);
+      if (folderSlot === null && Number.isFinite(n) && n >= 1 && n <= 9) {
+        folderSlot = n;
+        folderPrefix = m1[1].toUpperCase() as 'RLMK' | 'RLMU' | 'RLM';
+      }
+      continue;
+    }
+    const m2 = RLM_FOLDER_PREFIX_NUM_RE.exec(seg);
+    if (m2) {
+      hasRlm = true;
+      const n = Number(m2[1]);
+      if (folderSlot === null && Number.isFinite(n) && n >= 1 && n <= 9) {
+        folderSlot = n;
+        folderPrefix = m2[2].toUpperCase() as 'RLMK' | 'RLMU' | 'RLM';
+      }
+      continue;
+    }
+    if (RLM_PRESENT_RE.test(seg)) {
+      hasRlm = true;
+      if (!folderPrefix) {
+        const pm = RLM_PRESENT_RE.exec(seg);
+        if (pm) folderPrefix = pm[1].toUpperCase() as 'RLMK' | 'RLMU' | 'RLM';
+      }
+    }
+  }
+
+  let fileSlot: number | null = null;
+  let filePrefix: 'RLMK' | 'RLMU' | 'RLM' | null = null;
+  let dateFormat: string | null = null;
+
+  const fnStem = fileName.replace(/\.[A-Za-z0-9]{2,5}$/, '');
+  RLM_AFTER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = RLM_AFTER_RE.exec(fnStem)) !== null) {
+    hasRlm = true;
+    const pref = match[1].toUpperCase() as 'RLMK' | 'RLMU' | 'RLM';
+    if (!filePrefix) filePrefix = pref;
+    const after = match[2] || '';
+    const detectedDate = detectDateFormatToken(after);
+    if (detectedDate) {
+      dateFormat = detectedDate;
+      continue;
+    }
+    const cleanedAfter = after.replace(/^[\s._-]+/, '');
+    const slotMatch = /^0*([1-9]\d?)(?![0-9A-Za-z])/.exec(cleanedAfter);
+    if (slotMatch) {
+      const n = Number(slotMatch[1]);
+      if (Number.isFinite(n) && n >= 1 && n <= 9) {
+        fileSlot = n;
+        filePrefix = pref;
+      }
+    }
+  }
+
+  return {
+    hasRlm,
+    folderSlot,
+    fileSlot,
+    dateFormat,
+    prefix: filePrefix || folderPrefix,
+  };
+}
+
 export function routeRevisionSlot(
   revNumber: number,
   text: string,
   isUpRev: boolean,
-  slotStyle: 'RLMK' | 'RLM',
-): { slotLabel: string; slotIndex: number } {
+  _slotStyle?: 'RLMK' | 'RLM' | 'RLMU',
+  fileName?: string,
+): { slotLabel: string; slotIndex: number; isUpRev: boolean } {
   const prefix = formatRevPrefix(revNumber);
   if (isUpRev) {
-    return { slotLabel: `${prefix}_UpRev`, slotIndex: 99 };
+    return { slotLabel: `${prefix}_RLMU3`, slotIndex: 3, isUpRev: true };
   }
-  RLM_VARIANT_RE.lastIndex = 0;
-  const matches: Array<{ base: string; num?: string }> = [];
-  let m: RegExpExecArray | null;
-  while ((m = RLM_VARIANT_RE.exec(text)) !== null) {
-    matches.push({ base: m[1].toUpperCase(), num: m[2] });
+  const ev = parseRlmSlotEvidence(text, fileName);
+  if (!ev.hasRlm) {
+    return { slotLabel: prefix, slotIndex: 0, isUpRev: false };
   }
-  if (matches.length === 0) {
-    return { slotLabel: prefix, slotIndex: 0 };
+  const slotIndex = ev.folderSlot ?? ev.fileSlot ?? 1;
+  const clamped = Math.max(1, Math.min(3, slotIndex));
+  return { slotLabel: `${prefix}_RLMU${clamped}`, slotIndex: clamped, isUpRev: false };
+}
+
+function compareIsoAsc(a: RevisionCell, b: RevisionCell): number {
+  const ta = a.sourceModifiedIso || '';
+  const tb = b.sourceModifiedIso || '';
+  if (ta !== tb) return ta < tb ? -1 : 1;
+  const fa = a.fileName || a.fullPath || '';
+  const fb = b.fileName || b.fullPath || '';
+  return fa.localeCompare(fb);
+}
+
+function pickLatestByModified(items: RevisionCell[]): RevisionCell {
+  let best = items[0];
+  for (let i = 1; i < items.length; i += 1) {
+    if (compareIsoAsc(best, items[i]) <= 0) {
+      best = items[i];
+    }
   }
-  const numbered = matches.filter((item) => item.num !== undefined);
-  const chosen = numbered.length > 0 ? numbered[numbered.length - 1] : matches[matches.length - 1];
-  if (chosen.num) {
-    const slotIndex = Number(chosen.num);
-    const labelBase =
-      slotStyle === 'RLMK' && (chosen.base === 'RLMK' || chosen.base === 'RLMU') ? 'RLMK' : chosen.base;
-    return { slotLabel: `${prefix}_${labelBase}${slotIndex}`, slotIndex };
+  return best;
+}
+
+function finalizeCell(
+  cell: RevisionCell,
+  revNumber: number,
+  slotIndex: number,
+  isUpRev: boolean,
+  extras?: Partial<Pick<RevisionCell, 'candidateCount' | 'mergedFromCount' | 'stampedOver' | 'overwrittenFileName' | 'originLabel'>>,
+): RevisionCell {
+  const prefix = formatRevPrefix(revNumber);
+  const slotLabel = slotIndex === 0 ? prefix : `${prefix}_RLMU${slotIndex}`;
+  const originLabel = extras?.originLabel ?? (cell.originLabel || cell.slotLabel);
+  return {
+    ...cell,
+    key: `${String(revNumber).padStart(2, '0')}:${slotIndex}:${slotLabel}`,
+    revNumber,
+    slotLabel,
+    slotIndex,
+    isUpRev,
+    isLatest: false,
+    originLabel: originLabel !== slotLabel ? originLabel : cell.originLabel,
+    candidateCount: extras?.candidateCount,
+    mergedFromCount: extras?.mergedFromCount,
+    stampedOver: extras?.stampedOver ?? cell.stampedOver,
+    overwrittenFileName: extras?.overwrittenFileName ?? cell.overwrittenFileName,
+  };
+}
+
+/**
+ * Resolves all candidate files inside a single DrawingRow into clean standardized
+ * RevXX / RevXX_RLMU1 / RevXX_RLMU2 / RevXX_RLMU3 cells using sourceModifiedIso
+ * as the latest truth and stamping UpRev directly into RLMU3*.
+ */
+export function resolveDrawingRowCells(rawCandidates: RevisionCell[]): RevisionCell[] {
+  if (rawCandidates.length === 0) return [];
+
+  const byRev = new Map<number, RevisionCell[]>();
+  for (const c of rawCandidates) {
+    const revNum = Number.isFinite(c.revNumber) && c.revNumber >= 0
+      ? c.revNumber
+      : (parseRevisionNumber(c.slotLabel) ?? parseRevisionNumber(c.fileName) ?? 1);
+    const list = byRev.get(revNum) || [];
+    list.push({ ...c, revNumber: revNum });
+    byRev.set(revNum, list);
   }
-  const labelBase = slotStyle === 'RLM' ? 'RLM' : chosen.base;
-  return { slotLabel: `${prefix}_${labelBase}`, slotIndex: 1 };
+
+  const resolved: RevisionCell[] = [];
+
+  for (const [revNum, revItems] of byRev.entries()) {
+    const baseItems: RevisionCell[] = [];
+    const upRevItems: RevisionCell[] = [];
+    const rlmItems: Array<{ cell: RevisionCell; ev: RlmSlotEvidence }> = [];
+
+    for (const item of revItems) {
+      const textHint = item.fullPath || item.fileName || item.slotLabel;
+      const ev = parseRlmSlotEvidence(textHint, item.fileName || undefined);
+      const isUp =
+        item.isUpRev ||
+        UPREV_RE.test(item.slotLabel || '') ||
+        UPREV_RE.test(item.fileName || '') ||
+        UPREV_RE.test(item.fullPath || '');
+
+      if (isUp) {
+        upRevItems.push(item);
+        continue;
+      }
+
+      const legacyRlm = /RLM/i.test(item.slotLabel || '');
+      if (ev.hasRlm || legacyRlm) {
+        // Fallback when path was blank (e.g. Excel import) — read clean single-digit slot from slotLabel
+        const labelSlotMatch =
+          !ev.folderSlot && !ev.fileSlot && !ev.dateFormat
+            ? /(?:RLMK|RLMU|RLM)0*([1-9])(?![0-9])/i.exec(item.slotLabel || '')
+            : null;
+        const effectiveEv: RlmSlotEvidence = labelSlotMatch
+          ? { ...ev, hasRlm: true, fileSlot: Number(labelSlotMatch[1]) }
+          : { ...ev, hasRlm: true };
+        rlmItems.push({ cell: item, ev: effectiveEv });
+      } else {
+        baseItems.push(item);
+      }
+    }
+
+    // 1. Base RevXX (slotIndex = 0)
+    if (baseItems.length > 0) {
+      const winner = pickLatestByModified(baseItems);
+      resolved.push(
+        finalizeCell(winner, revNum, 0, false, {
+          candidateCount: baseItems.length > 1 ? baseItems.length : undefined,
+        }),
+      );
+    }
+
+    // 2. Regular RLMU1..3 candidates
+    const regularBySlot = new Map<number, RevisionCell>();
+    const hasFolderNumbered = rlmItems.some((x) => x.ev.folderSlot !== null);
+    const hasUnnumbered = rlmItems.some((x) => x.ev.folderSlot === null && x.ev.fileSlot === null);
+    const hasDateStamped = rlmItems.some((x) => x.ev.dateFormat !== null);
+    const hasFileSlotGt3 = rlmItems.some((x) => (x.ev.folderSlot ?? x.ev.fileSlot ?? 1) > 3);
+
+    // Check if flat-folder numbered items collide on the same explicit slot with distinct files
+    const slotGroups = new Map<number, RevisionCell[]>();
+    if (hasFolderNumbered) {
+      for (const x of rlmItems) {
+        const s = x.ev.folderSlot ?? x.ev.fileSlot ?? 1;
+        const list = slotGroups.get(s) || [];
+        list.push(x.cell);
+        slotGroups.set(s, list);
+      }
+    } else if (!hasUnnumbered && !hasDateStamped && !hasFileSlotGt3) {
+      for (const x of rlmItems) {
+        const s = x.ev.fileSlot ?? 1;
+        const list = slotGroups.get(s) || [];
+        list.push(x.cell);
+        slotGroups.set(s, list);
+      }
+    }
+
+    const useExplicitSlots =
+      (hasFolderNumbered || (!hasUnnumbered && !hasDateStamped && !hasFileSlotGt3)) &&
+      slotGroups.size > 0 &&
+      Array.from(slotGroups.keys()).every((k) => k >= 1 && k <= 3);
+
+    if (useExplicitSlots) {
+      for (const [slotIdx, items] of slotGroups.entries()) {
+        const winner = pickLatestByModified(items);
+        regularBySlot.set(
+          slotIdx,
+          finalizeCell(winner, revNum, slotIdx, false, {
+            candidateCount: items.length > 1 ? items.length : undefined,
+          }),
+        );
+      }
+    } else if (rlmItems.length > 0) {
+      // Chronological mode (Mode B: flat folder mixing _RLMU + _RLMU1..3, date-stamped files, or >3 files)
+      const sortedAsc = rlmItems.map((x) => x.cell).sort(compareIsoAsc);
+      const totalCount = sortedAsc.length;
+      const kept = totalCount > 3 ? sortedAsc.slice(totalCount - 3) : sortedAsc;
+      const mergedFromCount = totalCount > 3 ? totalCount : undefined;
+
+      kept.forEach((item, idx) => {
+        const slotIdx = idx + 1;
+        regularBySlot.set(
+          slotIdx,
+          finalizeCell(item, revNum, slotIdx, false, {
+            candidateCount: totalCount > 3 ? totalCount : undefined,
+            mergedFromCount,
+          }),
+        );
+      });
+    }
+
+    // 3. UpRev always lands in slot 3 (RevXX_RLMU3*) and protects against regular overwrites
+    if (upRevItems.length > 0) {
+      const winner = pickLatestByModified(upRevItems);
+      const prevSlot3 = regularBySlot.get(3);
+      regularBySlot.set(
+        3,
+        finalizeCell(winner, revNum, 3, true, {
+          candidateCount: upRevItems.length + (prevSlot3 ? prevSlot3.candidateCount || 1 : 0),
+          stampedOver: true,
+          overwrittenFileName: prevSlot3?.fileName || undefined,
+        }),
+      );
+    }
+
+    for (const cell of regularBySlot.values()) {
+      resolved.push(cell);
+    }
+  }
+
+  const sorted = sortCells(resolved);
+  recomputeLatestFlags(sorted);
+  return sorted;
+}
+
+export function buildDisciplineNamingProfile(rows: DrawingRow[]): DisciplineNamingProfile {
+  let folderNumberedCount = 0;
+  let flatFolderCount = 0;
+  let upRevStampedCount = 0;
+  let mixedUnnumberedRevs = 0;
+  let overThreeRevs = 0;
+  const dateFormats = new Set<string>();
+  const prefixes = new Set<string>();
+
+  for (const row of rows) {
+    const byRev = new Map<number, RevisionCell[]>();
+    for (const cell of row.cells) {
+      const list = byRev.get(cell.revNumber) || [];
+      list.push(cell);
+      byRev.set(cell.revNumber, list);
+
+      if (cell.isUpRev) {
+        upRevStampedCount += 1;
+      }
+      if (cell.mergedFromCount && cell.mergedFromCount > 3) {
+        // counted per rev below
+      }
+      const ev = parseRlmSlotEvidence(cell.fullPath || cell.fileName || cell.slotLabel, cell.fileName || undefined);
+      if (ev.prefix) prefixes.add(ev.prefix);
+      if (ev.dateFormat) dateFormats.add(ev.dateFormat);
+      if (cell.slotIndex > 0 && !cell.isUpRev) {
+        if (ev.folderSlot !== null) {
+          folderNumberedCount += 1;
+        } else if (ev.hasRlm || /RLM/i.test(cell.slotLabel)) {
+          flatFolderCount += 1;
+        }
+      }
+    }
+
+    for (const cells of byRev.values()) {
+      const regCells = cells.filter((c) => c.slotIndex > 0 && !c.isUpRev);
+      if (regCells.some((c) => (c.mergedFromCount || 0) > 3)) {
+        overThreeRevs += 1;
+      }
+      const hasUnnum = regCells.some((c) => {
+        const ev = parseRlmSlotEvidence(c.fullPath || c.fileName, c.fileName || undefined);
+        return ev.folderSlot === null && ev.fileSlot === null && ev.hasRlm;
+      });
+      const hasNum = regCells.some((c) => {
+        const ev = parseRlmSlotEvidence(c.fullPath || c.fileName, c.fileName || undefined);
+        return ev.folderSlot === null && ev.fileSlot !== null;
+      });
+      if (hasUnnum && hasNum) mixedUnnumberedRevs += 1;
+    }
+  }
+
+  let dominantMode: NamingHabitMode = 'unknown';
+  const total = folderNumberedCount + flatFolderCount;
+  if (total > 0) {
+    const folderRatio = folderNumberedCount / total;
+    if (folderRatio >= 0.8) dominantMode = 'folder_numbered';
+    else if (folderRatio <= 0.2) dominantMode = 'flat_folder';
+    else dominantMode = 'mixed';
+  }
+
+  return {
+    dominantMode,
+    folderNumberedCount,
+    flatFolderCount,
+    datePatternsDetected: Array.from(dateFormats).sort(),
+    prefixesDetected: Array.from(prefixes).sort(),
+    mixedUnnumberedRevs,
+    overThreeRevs,
+    upRevStampedCount,
+    analyzedAt: new Date().toISOString(),
+  };
 }
 
 function matchesWildcardOrText(rule: RulePattern, target: string): boolean {
@@ -148,8 +516,8 @@ function recomputeLatestFlags(cells: RevisionCell[]): void {
     cells[i].isLatest = false;
     const cur = cells[i];
     const best = cells[bestIdx];
-    const curScore = [cur.revNumber, cur.isUpRev ? 1 : 0, cur.slotIndex];
-    const bestScore = [best.revNumber, best.isUpRev ? 1 : 0, best.slotIndex];
+    const curScore = [cur.revNumber, cur.slotIndex, cur.isUpRev ? 1 : 0];
+    const bestScore = [best.revNumber, best.slotIndex, best.isUpRev ? 1 : 0];
     let better = false;
     for (let j = 0; j < curScore.length; j += 1) {
       if (curScore[j] !== bestScore[j]) {
@@ -435,14 +803,19 @@ export function createInitialSyncState(): SyncState {
   ];
 
   const rows: DrawingRow[] = rawRows.map((row) => {
-    const sorted = sortCells(row.cells);
-    recomputeLatestFlags(sorted);
+    const resolved = resolveDrawingRowCells(row.cells);
     return {
       ...row,
-      cells: sorted,
+      cells: resolved,
       lastScannedAt: now,
     };
   });
+
+  for (const disc of disciplines) {
+    disc.namingProfile = buildDisciplineNamingProfile(
+      rows.filter((r) => r.discipline === disc.code),
+    );
+  }
 
   const suggestions: PatternSuggestion[] = [
     {
@@ -570,9 +943,19 @@ export function analyzeSuggestionsFromPaths(
       while ((m = RLM_STYLE_RE.exec(seg)) !== null) {
         const tok = m[1].trim();
         if (/UP/i.test(tok) && /REV/i.test(tok)) {
-          add('uprev', tok, rawPath, 'Phát hiện biến thể Up-Rev cần bảo vệ không bị ghi đè.');
+          add('uprev', tok, rawPath, 'Phát hiện biến thể Up-Rev (sẽ tự đè tem vào vị trí RLMU3 *).');
         } else {
-          add('include', tok.replace(/\d+/g, '*'), rawPath, 'Phát hiện nhánh đánh dấu RLM/RLMK/RLMU mới.');
+          const ev = parseRlmSlotEvidence(rawPath, seg);
+          if (ev.dateFormat) {
+            add(
+              'include',
+              tok.replace(/\d+.*$/, ''),
+              rawPath,
+              `Phát hiện file gắn ngày (${ev.dateFormat}) sau RLM/RLMK/RLMU — đã bỏ qua số ngày khi xếp cột RLMU 1, 2, 3.`,
+            );
+          } else {
+            add('include', tok.replace(/\d+/g, '*'), rawPath, 'Phát hiện nhánh đánh dấu RLM/RLMK/RLMU mới.');
+          }
         }
       }
 
@@ -783,11 +1166,6 @@ export function scanUploadedFilesIntoState(
   }
 
   const discRows = state.rows.filter((r) => r.discipline.toUpperCase() === disc.code.toUpperCase());
-  const slotStyle: 'RLMK' | 'RLM' =
-    discRows.some((r) => r.cells.some((c) => c.slotLabel.toUpperCase().includes('RLMK'))) ||
-    disc.code === 'ELE'
-      ? 'RLMK'
-      : 'RLM';
 
   let newPendingRows = 0;
   let updatedCells = 0;
@@ -861,7 +1239,8 @@ export function scanUploadedFilesIntoState(
     }
 
     const candidates = filesByFolder.get(matchKey) || [];
-    const cellMap = new Map(row.cells.map((c) => [c.slotLabel, c]));
+    const incomingCandidates: RevisionCell[] = [...row.cells];
+    const seenPaths = new Set(row.cells.map((c) => (c.fullPath || '').toLowerCase()).filter(Boolean));
 
     for (const fl of candidates) {
       const parts = fl.relativePath.split('/');
@@ -891,7 +1270,7 @@ export function scanUploadedFilesIntoState(
       if (revNum === null) continue;
 
       const isUpRev = isUpRevMatch(fl.relativePath, disc.rules);
-      const { slotLabel, slotIndex } = routeRevisionSlot(revNum, fl.relativePath, isUpRev, slotStyle);
+      const { slotLabel, slotIndex } = routeRevisionSlot(revNum, fl.relativePath, isUpRev, 'RLMU', fileName);
       const displayPath = `${disc.sourcePaths[0] || `U:\\${disc.code}`}\\${fl.relativePath.replace(/\//g, '\\')}`;
       const incoming: RevisionCell = {
         key: `${String(revNum).padStart(2, '0')}:${slotIndex}:${slotLabel}`,
@@ -905,19 +1284,36 @@ export function scanUploadedFilesIntoState(
         isLatest: false,
         sourceModifiedIso: fl.lastModified ? new Date(fl.lastModified).toISOString() : now,
       };
-      const existing = cellMap.get(slotLabel);
-      if (existing && existing.isUpRev && !incoming.isUpRev) continue;
-      if (!existing || existing.fullPath !== incoming.fullPath || existing.date !== incoming.date) {
-        cellMap.set(slotLabel, incoming);
-        updatedCells += 1;
+      if (!seenPaths.has(displayPath.toLowerCase())) {
+        incomingCandidates.push(incoming);
+        seenPaths.add(displayPath.toLowerCase());
+      } else {
+        const idxExisting = incomingCandidates.findIndex(
+          (c) => (c.fullPath || '').toLowerCase() === displayPath.toLowerCase(),
+        );
+        if (idxExisting >= 0 && incoming.sourceModifiedIso > (incomingCandidates[idxExisting].sourceModifiedIso || '')) {
+          incomingCandidates[idxExisting] = incoming;
+        }
       }
     }
 
-    const nextCells = sortCells(Array.from(cellMap.values()));
-    recomputeLatestFlags(nextCells);
+    const prevSig = row.cells.map((c) => `${c.slotLabel}|${c.fullPath}|${c.date}|${c.isUpRev ? 1 : 0}`).join(';');
+    const nextCells = resolveDrawingRowCells(incomingCandidates);
+    const nextSig = nextCells.map((c) => `${c.slotLabel}|${c.fullPath}|${c.date}|${c.isUpRev ? 1 : 0}`).join(';');
+    if (prevSig !== nextSig) {
+      const prevBySlot = new Map(row.cells.map((c) => [c.slotLabel, c]));
+      for (const nc of nextCells) {
+        const pc = prevBySlot.get(nc.slotLabel);
+        if (!pc || pc.fullPath !== nc.fullPath || pc.date !== nc.date || pc.isUpRev !== nc.isUpRev) {
+          updatedCells += 1;
+        }
+      }
+    }
     row.cells = nextCells;
     row.lastScannedAt = now;
   }
+
+  disc.namingProfile = buildDisciplineNamingProfile(discRows);
 
   // Generate reviewable pattern suggestions from scanned paths
   const discovered = analyzeSuggestionsFromPaths(disc, keptPaths);
@@ -1227,13 +1623,13 @@ export async function parseExcelBuffer(buffer: Buffer, currentState: SyncState):
       let slotLabel = formatRevPrefix(revNum);
       let slotIndex = 0;
       if (isUpRev) {
-        slotLabel = `${formatRevPrefix(revNum)}_UpRev`;
-        slotIndex = 99;
+        slotLabel = `${formatRevPrefix(revNum)}_RLMU3`;
+        slotIndex = 3;
       } else if (rawHdr.includes('_')) {
-        const suffix = rawHdr.split('_').pop() || 'RLM';
-        const numM = /(\d+)$/.exec(suffix);
-        slotIndex = numM ? Number(numM[1]) : occ;
-        slotLabel = occ > 1 && !numM ? `${formatRevPrefix(revNum)}_${suffix}${occ}` : `${formatRevPrefix(revNum)}_${suffix}`;
+        const suffix = rawHdr.split('_').pop() || 'RLMU1';
+        const numM = /([1-9])$/.exec(suffix);
+        slotIndex = Math.max(1, Math.min(3, numM ? Number(numM[1]) : occ));
+        slotLabel = `${formatRevPrefix(revNum)}_RLMU${slotIndex}`;
       }
       headers.push({ col: c, revNumber: revNum, slotLabel, slotIndex, isUpRev });
     }
@@ -1253,8 +1649,10 @@ export async function parseExcelBuffer(buffer: Buffer, currentState: SyncState):
       const cells: RevisionCell[] = [];
       for (const hdr of headers) {
         const cell = rowObj.getCell(hdr.col);
-        const dateVal = cellTextToString(cell.value);
-        if (!dateVal) continue;
+        const rawDateVal = cellTextToString(cell.value);
+        if (!rawDateVal) continue;
+        const cellHasStar = rawDateVal.includes('*');
+        const dateVal = rawDateVal.replace(/\s*\*\s*$/, '').trim();
         const note = extractNoteText(cell);
         const fileName = note ? note.split(/[\\/]/).pop() || '' : '';
         cells.push({
@@ -1265,13 +1663,13 @@ export async function parseExcelBuffer(buffer: Buffer, currentState: SyncState):
           date: dateVal,
           fullPath: note,
           fileName,
-          isUpRev: hdr.isUpRev,
+          isUpRev: hdr.isUpRev || cellHasStar,
           isLatest: false,
           sourceModifiedIso: '',
+          stampedOver: hdr.isUpRev || cellHasStar || undefined,
         });
       }
-      const sorted = sortCells(cells);
-      recomputeLatestFlags(sorted);
+      const resolved = resolveDrawingRowCells(cells);
 
       rows.push({
         id: `${code.toLowerCase()}_xl_${r - 1}`,
@@ -1281,11 +1679,17 @@ export async function parseExcelBuffer(buffer: Buffer, currentState: SyncState):
         folderName,
         displayName: folderName,
         status,
-        cells: sorted,
+        cells: resolved,
         lastScannedAt: now,
         notes: 'Nhập từ tệp Excel.',
       });
     }
+  }
+
+  for (const disc of disciplines) {
+    disc.namingProfile = buildDisciplineNamingProfile(
+      rows.filter((r) => r.discipline === disc.code),
+    );
   }
 
   return {
@@ -1444,7 +1848,7 @@ export async function buildExcelBuffer(state: SyncState): Promise<Buffer> {
         const cIdx = labelToCol.get(cellData.slotLabel);
         if (!cIdx) continue;
         const target = ws.getCell(rIdx, cIdx);
-        target.value = cellData.date;
+        target.value = cellData.isUpRev ? `${cellData.date} *` : cellData.date;
         target.alignment = { horizontal: 'center', vertical: 'middle' };
         target.fill = {
           type: 'pattern',
@@ -1452,7 +1856,12 @@ export async function buildExcelBuffer(state: SyncState): Promise<Buffer> {
           fgColor: { argb: cellData.isLatest ? 'FFFFFF00' : 'FF92D050' },
         };
         if (cellData.fullPath) {
-          target.note = cellData.fullPath;
+          const noteSuffix = cellData.isUpRev
+            ? (cellData.overwrittenFileName
+                ? `\n[Up-Rev *] Đã đè tem lên: ${cellData.overwrittenFileName}`
+                : '\n[Up-Rev *] Bản nâng cấp tại RLMU3')
+            : '';
+          target.note = `${cellData.fullPath}${noteSuffix}`;
         }
       }
     });

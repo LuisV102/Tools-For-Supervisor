@@ -6,7 +6,7 @@ import os
 import re
 from typing import Any
 
-from .matcher import extract_drawing_code, parse_revision_number, recompute_latest_flags
+from .matcher import extract_drawing_code, parse_revision_number, recompute_latest_flags, resolve_drawing_row_cells
 from .models import (
     DisciplineConfig,
     DrawingRow,
@@ -91,13 +91,12 @@ def _header_to_slot(header: str, occ_index: int) -> tuple[int, str, int, bool]:
     upper = text.upper()
     is_uprev = "UPREV" in upper or "UP-REV" in upper or "UP_REV" in upper
     if is_uprev:
-        return rev_num, f"Rev{rev_num:02d}_UpRev", 99, True
+        return rev_num, f"Rev{rev_num:02d}_RLMU3", 3, True
     if "_" in text:
         suffix = text.split("_")[-1].strip()
-        num_match = re.search(r"(\d+)$", suffix)
-        slot_index = int(num_match.group(1)) if num_match else occ_index
-        label = f"Rev{rev_num:02d}_{suffix}"
-        return rev_num, label, slot_index, False
+        num_match = re.search(r"([1-9])$", suffix)
+        slot_index = max(1, min(3, int(num_match.group(1)) if num_match else occ_index))
+        return rev_num, f"Rev{rev_num:02d}_RLMU{slot_index}", slot_index, False
     return rev_num, f"Rev{rev_num:02d}", 0, False
 
 
@@ -159,7 +158,9 @@ def read_workbook(xlsx_path: str) -> SyncSnapshot:
                 val = cell_obj.value
                 if val is None or str(val).strip() == "":
                     continue
-                date_str = val.strftime("%d-%m-%y") if hasattr(val, "strftime") else str(val).strip()
+                raw_date_str = val.strftime("%d-%m-%y") if hasattr(val, "strftime") else str(val).strip()
+                has_star = "*" in raw_date_str
+                date_str = re.sub(r"\s*\*\s*$", "", raw_date_str).strip()
                 comment_text = cell_obj.comment.text.strip() if cell_obj.comment else ""
                 file_name = os.path.basename(comment_text.replace("\\", "/")) if comment_text else ""
                 cells.append(
@@ -171,11 +172,12 @@ def read_workbook(xlsx_path: str) -> SyncSnapshot:
                         date=date_str,
                         full_path=comment_text,
                         file_name=file_name,
-                        is_uprev=is_uprev,
+                        is_uprev=is_uprev or has_star,
+                        stamped_over=True if (is_uprev or has_star) else None,
                     )
                 )
 
-            recompute_latest_flags(cells)
+            cells = resolve_drawing_row_cells(cells)
             dwg_code = extract_drawing_code(folder_name, code, disc_cfg.drawing_code_prefix)
             rows.append(
                 DrawingRow(
@@ -337,11 +339,18 @@ def write_workbook(
                 c_idx = col_index_map.get(cell_data.slot_label)
                 if not c_idx:
                     continue
-                target = ws.cell(row=r_idx, column=c_idx, value=cell_data.date)
+                cell_val = f"{cell_data.date} *" if cell_data.is_uprev else cell_data.date
+                target = ws.cell(row=r_idx, column=c_idx, value=cell_val)
                 target.alignment = center
                 target.fill = fill_yellow if cell_data.is_latest else fill_green
                 if cell_data.full_path:
-                    target.comment = Comment(cell_data.full_path, "EI Automation Suite")
+                    note_suffix = ""
+                    if cell_data.is_uprev:
+                        if cell_data.overwritten_file_name:
+                            note_suffix = f"\n[Up-Rev *] Đã đè tem lên: {cell_data.overwritten_file_name}"
+                        else:
+                            note_suffix = "\n[Up-Rev *] Bản nâng cấp tại RLMU3"
+                    target.comment = Comment(f"{cell_data.full_path}{note_suffix}", "EI Automation Suite")
 
         ws.freeze_panes = "C2"
         ws.column_dimensions["A"].width = 16

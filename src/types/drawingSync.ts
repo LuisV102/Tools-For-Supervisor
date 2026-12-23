@@ -14,6 +14,20 @@ export interface RulePattern {
   note: string;
 }
 
+export type NamingHabitMode = 'folder_numbered' | 'flat_folder' | 'mixed' | 'unknown';
+
+export interface DisciplineNamingProfile {
+  dominantMode: NamingHabitMode;
+  folderNumberedCount: number;
+  flatFolderCount: number;
+  datePatternsDetected: string[];
+  prefixesDetected: string[];
+  mixedUnnumberedRevs: number;
+  overThreeRevs: number;
+  upRevStampedCount: number;
+  analyzedAt: string;
+}
+
 export interface DisciplineConfig {
   code: string;
   label: string;
@@ -25,6 +39,7 @@ export interface DisciplineConfig {
   active: boolean;
   sheetName: string;
   rules: RulePattern[];
+  namingProfile?: DisciplineNamingProfile;
 }
 
 export interface RevisionCell {
@@ -38,6 +53,11 @@ export interface RevisionCell {
   isUpRev: boolean;
   isLatest: boolean;
   sourceModifiedIso: string;
+  candidateCount?: number;
+  mergedFromCount?: number;
+  stampedOver?: boolean;
+  overwrittenFileName?: string;
+  originLabel?: string;
 }
 
 export interface DrawingRow {
