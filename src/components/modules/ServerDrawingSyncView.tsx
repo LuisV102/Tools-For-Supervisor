@@ -50,6 +50,12 @@ type SyncTab = 'tracking' | 'rules' | 'disciplines' | 'export';
 
 interface ServerDrawingSyncViewProps {
   language: LanguageCode;
+  canViewTracking?: boolean;
+  canReviewRows?: boolean;
+  canImportData?: boolean;
+  canExportData?: boolean;
+  canManageRules?: boolean;
+  canManageDisciplines?: boolean;
   canDownloadLauncher?: boolean;
 }
 
@@ -170,6 +176,12 @@ const COPY = {
 
 export default function ServerDrawingSyncView({
   language,
+  canViewTracking = true,
+  canReviewRows = true,
+  canImportData = true,
+  canExportData = true,
+  canManageRules = true,
+  canManageDisciplines = true,
   canDownloadLauncher = false,
 }: ServerDrawingSyncViewProps) {
   const t = COPY[language];
@@ -221,6 +233,10 @@ export default function ServerDrawingSyncView({
   }, []);
 
   useEffect(() => {
+    if (!canViewTracking) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     fetchDrawingSyncState()
       .then((data) => {
@@ -243,7 +259,7 @@ export default function ServerDrawingSyncView({
     return () => {
       active = false;
     };
-  }, [language]);
+  }, [language, canViewTracking]);
 
   useEffect(() => {
     if (!moreMenuOpen) {
@@ -562,6 +578,16 @@ export default function ServerDrawingSyncView({
     );
   }
 
+  if (!canViewTracking) {
+    return (
+      <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-600 dark:text-slate-400">
+        {language === 'en'
+          ? 'Your role does not have permission to view the drawing tracking table.'
+          : 'Vai trò hiện tại chưa được cấp quyền xem bảng theo dõi bản vẽ.'}
+      </div>
+    );
+  }
+
   if (!state || !currentDiscipline) {
     return (
       <div className="border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-6 text-sm text-red-800 dark:text-red-200">
@@ -571,6 +597,9 @@ export default function ServerDrawingSyncView({
   }
 
   const isSecondaryTabActive = activeTab === 'rules' || activeTab === 'disciplines';
+  const hasDataMenuItems = canImportData || canDownloadLauncher;
+  const hasConfigMenuItems = canManageRules || canManageDisciplines;
+  const hasMoreMenu = hasDataMenuItems || hasConfigMenuItems;
 
   return (
     <div className="space-y-5">
@@ -616,38 +645,42 @@ export default function ServerDrawingSyncView({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
           </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleDownloadExcel}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 dark:hover:bg-blue-500 whitespace-nowrap"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            {t.exportExcel}
-          </button>
-          <button
-            ref={moreBtnRef}
-            type="button"
-            disabled={busy}
-            onClick={() => setMoreMenuOpen((prev) => !prev)}
-            aria-haspopup="menu"
-            aria-expanded={moreMenuOpen}
-            aria-label={t.moreMenuAria}
-            title={t.moreMenuAria}
-            className={`relative inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border text-xs font-medium transition-colors disabled:opacity-50 ${
-              isSecondaryTabActive || moreMenuOpen
-                ? 'border-blue-700 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
-                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20'
-            }`}
-          >
-            <MoreHorizontal className="h-4 w-4" />
-            {metrics.sugPending > 0 && (
-              <span
-                className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900"
-                aria-hidden="true"
-              />
-            )}
-          </button>
+          {canExportData && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleDownloadExcel}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 dark:hover:bg-blue-500 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              {t.exportExcel}
+            </button>
+          )}
+          {hasMoreMenu && (
+            <button
+              ref={moreBtnRef}
+              type="button"
+              disabled={busy}
+              onClick={() => setMoreMenuOpen((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              aria-label={t.moreMenuAria}
+              title={t.moreMenuAria}
+              className={`relative inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border text-xs font-medium transition-colors disabled:opacity-50 ${
+                isSecondaryTabActive || moreMenuOpen
+                  ? 'border-blue-700 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+              {canManageRules && metrics.sugPending > 0 && (
+                <span
+                  className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -691,15 +724,17 @@ export default function ServerDrawingSyncView({
               {d.code}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => setAddModalOpen(true)}
-            title={t.addDisciplineTitle}
-            aria-label={t.addDisciplineTitle}
-            className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 hover:text-slate-950 dark:hover:bg-white/20 dark:hover:text-white transition-colors"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+          {canManageDisciplines && (
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              title={t.addDisciplineTitle}
+              aria-label={t.addDisciplineTitle}
+              className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 hover:text-slate-950 dark:hover:bg-white/20 dark:hover:text-white transition-colors"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:grid-cols-4 lg:col-span-7">
@@ -746,17 +781,19 @@ export default function ServerDrawingSyncView({
           {t.tabTracking}
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('export')}
-          className={`border-b-2 px-4 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-            activeTab === 'export'
-              ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
-              : 'border-transparent text-slate-600 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-white/20 dark:hover:text-white'
-          }`}
-        >
-          {t.tabExport}
-        </button>
+        {canExportData && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('export')}
+            className={`border-b-2 px-4 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+              activeTab === 'export'
+                ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-slate-600 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-white/20 dark:hover:text-white'
+            }`}
+          >
+            {t.tabExport}
+          </button>
+        )}
 
         {activeTab === 'rules' && (
           <span className="border-b-2 border-blue-700 px-4 py-2.5 text-xs font-semibold text-blue-700 dark:border-blue-400 dark:text-blue-400 whitespace-nowrap">
@@ -780,35 +817,41 @@ export default function ServerDrawingSyncView({
             style={{ top: moreMenuPos.top, left: moreMenuPos.left }}
             className="fixed z-50 w-[248px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1.5 shadow-xl"
           >
-            <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              {t.menuSectionData}
-            </div>
-            <button
-              type="button"
-              role="menuitem"
-              disabled={busy}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                excelInputRef.current?.click();
-              }}
-              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-              {t.importExcel}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              disabled={busy}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                snapshotInputRef.current?.click();
-              }}
-              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
-            >
-              <FileJson className="h-3.5 w-3.5 shrink-0" />
-              {t.importSnapshot}
-            </button>
+            {hasDataMenuItems && (
+              <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                {t.menuSectionData}
+              </div>
+            )}
+            {canImportData && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    excelInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+                  {t.importExcel}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    snapshotInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white disabled:opacity-50"
+                >
+                  <FileJson className="h-3.5 w-3.5 shrink-0" />
+                  {t.importSnapshot}
+                </button>
+              </>
+            )}
             {canDownloadLauncher && (
               <div
                 className="relative px-1.5 pt-0.5"
@@ -908,50 +951,60 @@ export default function ServerDrawingSyncView({
               </div>
             )}
 
-            <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
+            {hasDataMenuItems && hasConfigMenuItems && (
+              <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
+            )}
 
-            <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              {t.menuSectionConfig}
-            </div>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setActiveTab('rules');
-                setMoreMenuOpen(false);
-              }}
-              className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium transition-colors ${
-                activeTab === 'rules'
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                  : 'text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
-              }`}
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                {t.tabRules}
-              </span>
-              {metrics.sugPending > 0 && (
-                <span className="font-mono tabular-nums text-[11px] text-amber-700 dark:text-amber-400">
-                  {metrics.sugPending}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setActiveTab('disciplines');
-                setMoreMenuOpen(false);
-              }}
-              className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium transition-colors ${
-                activeTab === 'disciplines'
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                  : 'text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5 shrink-0" />
-              {t.tabDisciplines}
-            </button>
+            {hasConfigMenuItems && (
+              <>
+                <div className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  {t.menuSectionConfig}
+                </div>
+                {canManageRules && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActiveTab('rules');
+                      setMoreMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium transition-colors ${
+                      activeTab === 'rules'
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                      {t.tabRules}
+                    </span>
+                    {metrics.sugPending > 0 && (
+                      <span className="font-mono tabular-nums text-[11px] text-amber-700 dark:text-amber-400">
+                        {metrics.sugPending}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {canManageDisciplines && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActiveTab('disciplines');
+                      setMoreMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium transition-colors ${
+                      activeTab === 'disciplines'
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'text-slate-700 hover:bg-slate-300/60 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/20 dark:hover:text-white'
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5 shrink-0" />
+                    {t.tabDisciplines}
+                  </button>
+                )}
+              </>
+            )}
           </div>,
           document.body,
         )}
@@ -962,12 +1015,13 @@ export default function ServerDrawingSyncView({
           language={language}
           rows={state.rows}
           selectedDiscipline={currentDiscipline.code}
+          canReviewRows={canReviewRows}
           onUpdateRow={handleUpdateRow}
           onBulkUpdateStatus={handleBulkUpdateStatus}
         />
       )}
 
-      {activeTab === 'rules' && (
+      {activeTab === 'rules' && canManageRules && (
         <RulesAnalyzerTab
           language={language}
           discipline={currentDiscipline}
@@ -981,7 +1035,7 @@ export default function ServerDrawingSyncView({
         />
       )}
 
-      {activeTab === 'disciplines' && (
+      {activeTab === 'disciplines' && canManageDisciplines && (
         <DisciplinesTab
           language={language}
           disciplines={state.disciplines}
@@ -991,7 +1045,7 @@ export default function ServerDrawingSyncView({
         />
       )}
 
-      {activeTab === 'export' && (
+      {activeTab === 'export' && canExportData && (
         <ExportAuditTab
           language={language}
           lastScans={state.lastScans}

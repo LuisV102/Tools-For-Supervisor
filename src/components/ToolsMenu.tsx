@@ -9,14 +9,15 @@ import {
   Lock,
   Scissors,
 } from 'lucide-react';
-import type { PermissionMap } from '../types/auth';
+import { hasModuleAccess } from '../shared/permissionsRegistry';
+import type { PermissionMatrix } from '../types/auth';
 import { UI_STRINGS, type LanguageCode } from '../types/preferences';
 import { MODULE_LIST, type ViewId } from '../types/ui';
 
 interface ToolsMenuProps {
   activeView: ViewId;
   language: LanguageCode;
-  permissions: PermissionMap;
+  permissions: PermissionMatrix;
   onNavigate: (view: ViewId) => void;
 }
 
@@ -180,7 +181,7 @@ export default function ToolsMenu({
               {MODULE_LIST.map((mod) => {
                 const Icon = MODULE_ICONS[mod.id] ?? FileStack;
                 const label = moduleLabels[mod.id] ?? mod.title;
-                const isAllowed = Boolean(permissions[mod.id]);
+                const isAllowed = hasModuleAccess(permissions, mod.id);
                 const isActive = activeView === mod.id;
                 const isHovered = hoveredId === mod.id;
                 return (

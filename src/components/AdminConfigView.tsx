@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Globe, Moon, Sun, Trash2 } from 'lucide-react';
 import {
+  createRole,
   deleteManagedUser,
+  deleteRole,
   fetchAuditLog,
   fetchRoles,
   fetchUsers,
   saveRoles,
   updateManagedUser,
+  updateRoleMeta,
 } from '../services/authApi';
+import { clonePermissionMatrix } from '../shared/permissionsRegistry';
 import type {
   AuditEntry,
   AuthUser,
@@ -15,7 +19,9 @@ import type {
   RolePermissionRow,
 } from '../types/auth';
 import type { LanguageCode, ThemeMode } from '../types/preferences';
-import { MODULE_LIST, type AdminTab } from '../types/ui';
+import type { AdminTab } from '../types/ui';
+import RolePermissionMatrix from './RolePermissionMatrix';
+import type { RoleModalSubmitPayload } from './RoleModal';
 
 interface AdminConfigViewProps {
   currentUsername: string;
@@ -41,6 +47,7 @@ export default function AdminConfigView({
   const isEn = language === 'en';
   const [tab, setTab] = useState<AdminTab>('rbac');
   const [roles, setRoles] = useState<RolePermissionRow[]>([]);
+  const [savedRoles, setSavedRoles] = useState<RolePermissionRow[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [intranetPort, setIntranetPort] = useState('8080');
@@ -50,11 +57,23 @@ export default function AdminConfigView({
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
 
+  function cloneRoleRows(rows: RolePermissionRow[]): RolePermissionRow[] {
+    return rows.map((row) => ({
+      ...row,
+      permissions: clonePermissionMatrix(row.permissions),
+    }));
+  }
+
+  function applyRolesFromServer(nextRoles: RolePermissionRow[]) {
+    setRoles(cloneRoleRows(nextRoles));
+    setSavedRoles(cloneRoleRows(nextRoles));
+  }
+
   async function loadRolesData() {
     setLoading(true);
     try {
       const res = await fetchRoles();
-      setRoles(res.roles);
+      applyRolesFromServer(res.roles);
     } catch (err) {
       setNotice({
         type: 'err',
@@ -70,6 +89,9 @@ export default function AdminConfigView({
     try {
       const res = await fetchUsers();
       setUsers(res.users);
+      if (Array.isArray(res.roles)) {
+        applyRolesFromServer(res.roles);
+      }
     } catch (err) {
       setNotice({
         type: 'err',
@@ -101,40 +123,101 @@ export default function AdminConfigView({
     if (tab === 'audit') void loadAuditData(auditSearch);
   }, [tab]);
 
-  function togglePermission(roleId: RoleId, moduleId: keyof RolePermissionRow['permissions']) {
-    setRoles((prev) =>
-      prev.map((row) =>
-        row.role === roleId && !row.locked
-          ? {
-              ...row,
-              permissions: {
-                ...row.permissions,
-                [moduleId]: !row.permissions[moduleId],
-              },
-            }
-          : row,
-      ),
-    );
-  }
-
   async function handleSaveRoles() {
     setNotice(null);
     try {
       const res = await saveRoles(
         roles.map((r) => ({ role: r.role, permissions: r.permissions })),
       );
-      setRoles(res.roles);
+      applyRolesFromServer(res.roles);
       await onPermissionsChanged();
       setNotice({
         type: 'ok',
         text: isEn
           ? 'Permissions saved and applied.'
-          : 'Đã lưu và áp dụng ma trận phân quyền mới.',
+          : 'Đã lưu và áp dụng ma trận phân quyền 2 tầng mới.',
       });
     } catch (err) {
       setNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'Lưu phân quyền thất bại.',
+      });
+    }
+  }
+
+  function handleResetDraft() {
+    setRoles(cloneRoleRows(savedRoles));
+    setNotice(null);
+  }
+
+  async function handleCreateRole(payload: RoleModalSubmitPayload) {
+    setNotice(null);
+    const res = await createRole({
+      role: payload.role || '',
+      labelVi: payload.labelVi,
+      labelEn: payload.labelEn,
+      description: payload.description,
+      cloneFromRole: payload.cloneFromRole,
+    });
+    // Preserve any unsaved matrix edits for existing roles while adding the new role cleanly.
+    const createdRow = res.role;
+    setSavedRoles(cloneRoleRows(res.roles));
+    setRoles((prev) => [...prev, { ...createdRow, permissions: clonePermissionMatrix(createdRow.permissions) }]);
+    setNotice({
+      type: 'ok',
+      text: isEn
+        ? `Created custom role "${createdRow.labelEn}".`
+        : `Đã tạo vai trò tùy chỉnh "${createdRow.labelVi}".`,
+    });
+  }
+
+  async function handleUpdateRoleMeta(roleId: RoleId, payload: RoleModalSubmitPayload) {
+    setNotice(null);
+    const res = await updateRoleMeta(roleId, {
+      labelVi: payload.labelVi,
+      labelEn: payload.labelEn,
+      description: payload.description,
+    });
+    const updated = res.role;
+    setSavedRoles((prev) =>
+      prev.map((r) =>
+        r.role === roleId
+          ? { ...r, labelVi: updated.labelVi, labelEn: updated.labelEn, description: updated.description }
+          : r,
+      ),
+    );
+    setRoles((prev) =>
+      prev.map((r) =>
+        r.role === roleId
+          ? { ...r, labelVi: updated.labelVi, labelEn: updated.labelEn, description: updated.description }
+          : r,
+      ),
+    );
+    await onPermissionsChanged();
+    setNotice({
+      type: 'ok',
+      text: isEn
+        ? `Updated role "${updated.labelEn}".`
+        : `Đã cập nhật thông tin vai trò "${updated.labelVi}".`,
+    });
+  }
+
+  async function handleDeleteRole(roleId: RoleId) {
+    setNotice(null);
+    try {
+      const res = await deleteRole(roleId);
+      setSavedRoles(cloneRoleRows(res.roles));
+      setRoles((prev) => prev.filter((r) => r.role !== roleId));
+      setNotice({
+        type: 'ok',
+        text: isEn
+          ? `Deleted role "${roleId}".`
+          : `Đã xóa vai trò "${roleId}".`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Không xóa được vai trò.',
       });
     }
   }
@@ -259,90 +342,18 @@ export default function AdminConfigView({
       )}
 
       {tab === 'rbac' && (
-        <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5 gap-4">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-950 dark:text-slate-100">
-                {isEn
-                  ? 'Role permission matrix'
-                  : 'Ma trận phân quyền theo vai trò'}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                {isEn
-                  ? 'Changes apply immediately to all active accounts of that role.'
-                  : 'Thay đổi có hiệu lực ngay trên toàn bộ tài khoản thuộc vai trò tương ứng.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleSaveRoles}
-              disabled={loading}
-              className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              {isEn ? 'Save changes' : 'Lưu thay đổi'}
-            </button>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
-                  <th className="px-5 py-3 font-medium">
-                    {isEn ? 'Role' : 'Vai trò'}
-                  </th>
-                  {MODULE_LIST.map((mod) => (
-                    <th
-                      key={mod.id}
-                      className="px-4 py-3 font-medium text-center whitespace-nowrap"
-                    >
-                      {mod.shortTitle}
-                    </th>
-                  ))}
-                  <th className="px-4 py-3 font-medium text-center whitespace-nowrap">
-                    {isEn ? 'Admin Panel' : 'Quản trị'}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-[13px]">
-                {roles.map((row) => (
-                  <tr
-                    key={row.role}
-                    className="hover:bg-slate-300/60 dark:hover:bg-white/20"
-                  >
-                    <td className="px-5 py-3.5">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
-                        {isEn ? row.labelEn : row.labelVi}
-                      </div>
-                      <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {row.description}
-                      </div>
-                    </td>
-                    {MODULE_LIST.map((mod) => (
-                      <td key={mod.id} className="px-4 py-3.5 text-center">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(row.permissions[mod.id])}
-                          disabled={row.locked}
-                          onChange={() => togglePermission(row.role, mod.id)}
-                          aria-label={`${row.labelVi} - ${mod.title}`}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-700 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-                        />
-                      </td>
-                    ))}
-                    <td className="px-4 py-3.5 text-center">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(row.permissions.admin_config)}
-                        disabled
-                        aria-label={`${row.labelVi} - Admin`}
-                        className="h-4 w-4 rounded border-slate-300 text-blue-700 disabled:opacity-50 cursor-not-allowed"
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <RolePermissionMatrix
+          language={language}
+          roles={roles}
+          savedRoles={savedRoles}
+          loading={loading}
+          onChangeRoles={setRoles}
+          onSaveMatrix={handleSaveRoles}
+          onResetDraft={handleResetDraft}
+          onCreateRole={handleCreateRole}
+          onUpdateRoleMeta={handleUpdateRoleMeta}
+          onDeleteRole={handleDeleteRole}
+        />
       )}
 
       {tab === 'users' && (
@@ -399,9 +410,11 @@ export default function AdminConfigView({
                         onChange={(e) => handleChangeUserRole(u.username, e.target.value as RoleId)}
                         className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-blue-700 focus:outline-none"
                       >
-                        <option value="admin">{isEn ? 'Administrator' : 'Quản trị viên'}</option>
-                        <option value="engineer">{isEn ? 'EI Engineer' : 'Kỹ sư EI'}</option>
-                        <option value="guest">{isEn ? 'Guest' : 'Khách'}</option>
+                        {(savedRoles.length > 0 ? savedRoles : roles).map((roleRow) => (
+                          <option key={roleRow.role} value={roleRow.role}>
+                            {isEn ? roleRow.labelEn : roleRow.labelVi}
+                          </option>
+                        ))}
                       </select>
                     </td>
                     <td className="px-4 py-3.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">

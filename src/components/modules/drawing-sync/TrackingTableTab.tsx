@@ -12,6 +12,7 @@ interface TrackingTableTabProps {
   language: LanguageCode;
   rows: DrawingRow[];
   selectedDiscipline: string;
+  canReviewRows?: boolean;
   onUpdateRow: (
     rowId: string,
     payload: { status?: DrawingStatus; displayName?: string; folderName?: string },
@@ -127,6 +128,7 @@ export default function TrackingTableTab({
   language,
   rows,
   selectedDiscipline,
+  canReviewRows = true,
   onUpdateRow,
   onBulkUpdateStatus,
 }: TrackingTableTabProps) {
@@ -305,26 +307,28 @@ export default function TrackingTableTab({
         {/* Select-All + Inline Approve/Ignore + Search & status filters */}
         <div className="flex flex-col gap-3 py-3 pl-3 pr-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-1 flex-wrap items-center gap-2.5 min-w-0 sm:flex-nowrap">
-            <label
-              title={t.selectAllTitle}
-              className={`inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border transition-colors ${
-                allVisibleSelected || someVisibleSelected
-                  ? 'border-blue-700 bg-blue-50 dark:border-blue-400 dark:bg-blue-950/50'
-                  : 'border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-800'
-              }`}
-            >
-              <input
-                ref={selectAllRef}
-                type="checkbox"
-                checked={allVisibleSelected}
-                disabled={filteredRows.length === 0 || bulkBusy}
-                onChange={handleToggleSelectAllVisible}
-                aria-label={t.selectAllTitle}
-                className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
-              />
-            </label>
+            {canReviewRows && (
+              <label
+                title={t.selectAllTitle}
+                className={`inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border transition-colors ${
+                  allVisibleSelected || someVisibleSelected
+                    ? 'border-blue-700 bg-blue-50 dark:border-blue-400 dark:bg-blue-950/50'
+                    : 'border-slate-300 bg-white hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-800'
+                }`}
+              >
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  disabled={filteredRows.length === 0 || bulkBusy}
+                  onChange={handleToggleSelectAllVisible}
+                  aria-label={t.selectAllTitle}
+                  className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
+                />
+              </label>
+            )}
 
-            {totalSelected > 0 && (
+            {canReviewRows && totalSelected > 0 && (
               <div className="flex items-center gap-1.5 shrink-0 ei-view-enter">
                 {hasPendingSelected && (
                   <>
@@ -439,10 +443,14 @@ export default function TrackingTableTab({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950/70 text-slate-700 dark:text-slate-300">
-                  <th className="sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-0 py-2.5 text-center">
-                    <span className="sr-only">{t.selectRowTitle}</span>
-                  </th>
-                  <th className="sticky left-12 z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-4 py-2.5 font-semibold">
+                  {canReviewRows && (
+                    <th className="sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-0 py-2.5 text-center">
+                      <span className="sr-only">{t.selectRowTitle}</span>
+                    </th>
+                  )}
+                  <th
+                    className={`sticky ${canReviewRows ? 'left-12' : 'left-0'} z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 px-4 py-2.5 font-semibold`}
+                  >
                     {t.colFolder}
                   </th>
                   <th className="min-w-[155px] border-r border-slate-200 dark:border-slate-800 px-3 py-2.5 font-semibold whitespace-nowrap">
@@ -481,22 +489,24 @@ export default function TrackingTableTab({
                       key={row.id}
                       className={`${rowBgClass} transition-colors hover:bg-slate-300/60 dark:hover:bg-white/20`}
                     >
+                      {canReviewRows && (
+                        <td
+                          className={`sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 px-0 py-2.5 text-center align-middle ${rowBgClass}`}
+                        >
+                          <div className="flex items-center justify-center">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={bulkBusy}
+                              onChange={() => handleToggleRowSelection(row.id)}
+                              aria-label={`${t.selectRowTitle}: ${row.dwgCode || row.displayName}`}
+                              className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
+                            />
+                          </div>
+                        </td>
+                      )}
                       <td
-                        className={`sticky left-0 z-10 w-12 min-w-[48px] max-w-[48px] border-r border-slate-200 dark:border-slate-800 px-0 py-2.5 text-center align-middle ${rowBgClass}`}
-                      >
-                        <div className="flex items-center justify-center">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            disabled={bulkBusy}
-                            onChange={() => handleToggleRowSelection(row.id)}
-                            aria-label={`${t.selectRowTitle}: ${row.dwgCode || row.displayName}`}
-                            className="h-3 w-3 cursor-pointer accent-blue-700 dark:accent-blue-500 disabled:cursor-not-allowed"
-                          />
-                        </div>
-                      </td>
-                      <td
-                        className={`sticky left-12 z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 px-4 py-2.5 ${rowBgClass}`}
+                        className={`sticky ${canReviewRows ? 'left-12' : 'left-0'} z-10 min-w-[340px] max-w-[500px] border-r border-slate-200 dark:border-slate-800 px-4 py-2.5 ${rowBgClass}`}
                       >
                         {editingRowId === row.id ? (
                           <div className="space-y-1.5">
@@ -574,58 +584,60 @@ export default function TrackingTableTab({
                             {getDrawingStatusLabel(row.status, language)}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1">
-                            {isPending && (
+                          {canReviewRows && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {isPending && (
+                                <button
+                                  type="button"
+                                  disabled={busyRowId === row.id}
+                                  onClick={() => handleAction(row.id, { status: 'active' })}
+                                  className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-800"
+                                >
+                                  <Check className="h-3 w-3" />
+                                  {t.approveBtn}
+                                </button>
+                              )}
+
                               <button
                                 type="button"
-                                disabled={busyRowId === row.id}
-                                onClick={() => handleAction(row.id, { status: 'active' })}
-                                className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-800"
+                                onClick={() => {
+                                  setEditingRowId(row.id);
+                                  setEditName(
+                                    row.folderName && row.folderName.length > row.displayName.length
+                                      ? row.folderName
+                                      : row.displayName,
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 px-1.5 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20"
+                                title={t.editBtnTitle}
                               >
-                                <Check className="h-3 w-3" />
-                                {t.approveBtn}
+                                <Edit3 className="h-3 w-3" />
                               </button>
-                            )}
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingRowId(row.id);
-                                setEditName(
-                                  row.folderName && row.folderName.length > row.displayName.length
-                                    ? row.folderName
-                                    : row.displayName,
-                                );
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 px-1.5 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-300/60 dark:hover:bg-white/20"
-                              title={t.editBtnTitle}
-                            >
-                              <Edit3 className="h-3 w-3" />
-                            </button>
+                              {isPending && (
+                                <button
+                                  type="button"
+                                  disabled={busyRowId === row.id}
+                                  onClick={() => handleAction(row.id, { status: 'ignored' })}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-white/20"
+                                  title={t.ignoreBtnTitle}
+                                >
+                                  <EyeOff className="h-3 w-3" />
+                                </button>
+                              )}
 
-                            {isPending && (
-                              <button
-                                type="button"
-                                disabled={busyRowId === row.id}
-                                onClick={() => handleAction(row.id, { status: 'ignored' })}
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-600 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-white/20"
-                                title={t.ignoreBtnTitle}
-                              >
-                                <EyeOff className="h-3 w-3" />
-                              </button>
-                            )}
-
-                            {row.status === 'ignored' && (
-                              <button
-                                type="button"
-                                disabled={busyRowId === row.id}
-                                onClick={() => handleAction(row.id, { status: 'active' })}
-                                className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline"
-                              >
-                                {t.restoreBtn}
-                              </button>
-                            )}
-                          </div>
+                              {row.status === 'ignored' && (
+                                <button
+                                  type="button"
+                                  disabled={busyRowId === row.id}
+                                  onClick={() => handleAction(row.id, { status: 'active' })}
+                                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                                >
+                                  {t.restoreBtn}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
 

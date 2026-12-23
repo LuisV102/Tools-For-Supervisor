@@ -20,8 +20,9 @@ import {
 import {
   DEFAULT_GUEST_PERMISSIONS,
   canAccessView,
+  canUseFeature,
   type AuthUser,
-  type PermissionMap,
+  type PermissionMatrix,
 } from './types/auth';
 import {
   UI_STRINGS,
@@ -56,7 +57,7 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [language, setLanguage] = useState<LanguageCode>(readInitialLanguage);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [permissions, setPermissions] = useState<PermissionMap>(DEFAULT_GUEST_PERMISSIONS);
+  const [permissions, setPermissions] = useState<PermissionMatrix>(DEFAULT_GUEST_PERMISSIONS);
   const [activeView, setActiveView] = useState<ViewId>('overview');
   const [runtimeMode, setRuntimeMode] = useState<'intranet' | 'desktop'>('intranet');
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
@@ -238,7 +239,7 @@ export default function App() {
               <UserMenu
                 profile={profile}
                 roleLabel={roleLabel}
-                canAccessAdmin={permissions.admin_config}
+                canAccessAdmin={canAccessView('admin_config', permissions)}
                 theme={theme}
                 language={language}
                 onChangeTheme={setTheme}
@@ -292,7 +293,13 @@ export default function App() {
                 {activeView === 'server_drawing_sync' && (
                   <ServerDrawingSyncView
                     language={language}
-                    canDownloadLauncher={permissions.admin_config}
+                    canViewTracking={canUseFeature(permissions, 'server_drawing_sync', 'view_tracking')}
+                    canReviewRows={canUseFeature(permissions, 'server_drawing_sync', 'review_rows')}
+                    canImportData={canUseFeature(permissions, 'server_drawing_sync', 'import_data')}
+                    canExportData={canUseFeature(permissions, 'server_drawing_sync', 'export_data')}
+                    canManageRules={canUseFeature(permissions, 'server_drawing_sync', 'manage_rules')}
+                    canManageDisciplines={canUseFeature(permissions, 'server_drawing_sync', 'manage_disciplines')}
+                    canDownloadLauncher={canUseFeature(permissions, 'server_drawing_sync', 'download_launcher')}
                   />
                 )}
                 {activeView === 'admin_config' && (

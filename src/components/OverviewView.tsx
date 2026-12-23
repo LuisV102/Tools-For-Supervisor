@@ -1,12 +1,13 @@
 import { ArrowUpRight, FolderTree, Layers, Lock, Monitor, Server, ShieldCheck } from 'lucide-react';
-import type { PermissionMap } from '../types/auth';
+import { hasModuleAccess } from '../shared/permissionsRegistry';
+import type { PermissionMatrix } from '../types/auth';
 import type { LanguageCode } from '../types/preferences';
 import { MODULE_LIST, type ViewId } from '../types/ui';
 
 interface OverviewViewProps {
   runtimeMode: 'intranet' | 'desktop';
   language?: LanguageCode;
-  permissions: PermissionMap;
+  permissions: PermissionMatrix;
   onNavigate: (view: ViewId) => void;
   onOpenTree: () => void;
 }
@@ -64,7 +65,7 @@ export default function OverviewView({
         className="grid grid-cols-1 gap-px bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 md:grid-cols-2"
       >
         {MODULE_LIST.map((mod) => {
-          const isAllowed = Boolean(permissions[mod.id]);
+          const isAllowed = hasModuleAccess(permissions, mod.id);
           return (
             <div
               key={mod.id}
@@ -278,7 +279,7 @@ export default function OverviewView({
             </div>
           </div>
 
-          {permissions.admin_config && (
+          {hasModuleAccess(permissions, 'admin_config') && (
             <button
               type="button"
               onClick={() => onNavigate('admin_config')}

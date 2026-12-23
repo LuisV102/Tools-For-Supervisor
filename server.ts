@@ -28,21 +28,32 @@ import type {
   SyncState,
 } from './src/types/drawingSync.ts';
 
+import {
+  ROLE_ID_PATTERN,
+  clonePermissionMatrix,
+  createDefaultEngineerPermissions,
+  createDefaultGuestPermissions,
+  createEmptyPermissions,
+  createFullPermissions,
+  hasFeaturePermission,
+  hasModuleAccess,
+  isBuiltinRoleId,
+  normalizePermissionMatrix,
+  type PermissionMatrix,
+  type PermissionModuleId,
+  type RoleId,
+} from './src/shared/permissionsRegistry.ts';
+
 dotenv.config();
 
-type RoleId = 'admin' | 'engineer' | 'guest';
-type ModuleKey =
-  | 'pdf_highlight'
-  | 'pdf_splitting'
-  | 'template_space'
-  | 'server_drawing_sync';
-
-interface PermissionMap {
-  pdf_highlight: boolean;
-  pdf_splitting: boolean;
-  template_space: boolean;
-  server_drawing_sync: boolean;
-  admin_config: boolean;
+interface RoleRecord {
+  role: RoleId;
+  labelVi: string;
+  labelEn: string;
+  description: string;
+  isSystem: boolean;
+  locked: boolean;
+  permissions: PermissionMatrix;
 }
 
 interface StoredUser {
@@ -84,31 +95,6 @@ interface AuthenticatedRequest extends Request {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ROLE_META: Record<RoleId, { labelVi: string; labelEn: string; description: string }> = {
-  admin: {
-    labelVi: 'Quản trị viên',
-    labelEn: 'Administrator',
-    description: 'Toàn quyền sử dụng 4 module, quản lý tài khoản, phân quyền và xem nhật ký audit.',
-  },
-  engineer: {
-    labelVi: 'Kỹ sư EI',
-    labelEn: 'EI Engineer',
-    description: 'Thực thi đầy đủ các tác vụ xử lý PDF, mẫu biểu và đồng bộ bản vẽ.',
-  },
-  guest: {
-    labelVi: 'Khách',
-    labelEn: 'Guest',
-    description: 'Quyền truy cập giới hạn theo ma trận phân quyền do Quản trị viên cấp.',
-  },
-};
-
-const MODULE_KEYS: ModuleKey[] = [
-  'pdf_highlight',
-  'pdf_splitting',
-  'template_space',
-  'server_drawing_sync',
-];
-
 const USERNAME_PATTERN = /^[a-zA-Z0-9._@-]{3,64}$/;
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24;
 
@@ -132,29 +118,48 @@ function verifyPassword(password: string, user: StoredUser): boolean {
   return timingSafeEqual(expected, actual);
 }
 
-const rolePermissions: Record<RoleId, PermissionMap> = {
-  admin: {
-    pdf_highlight: true,
-    pdf_splitting: true,
-    template_space: true,
-    server_drawing_sync: true,
-    admin_config: true,
-  },
-  engineer: {
-    pdf_highlight: true,
-    pdf_splitting: true,
-    template_space: true,
-    server_drawing_sync: true,
-    admin_config: false,
-  },
-  guest: {
-    pdf_highlight: false,
-    pdf_splitting: false,
-    template_space: true,
-    server_drawing_sync: false,
-    admin_config: false,
-  },
-};
+/**
+ * In-memory role store structured so future persistence (JSON file / Firestore)
+ * only needs to replace get/save hooks here without touching route guards.
+ */
+const roleStore = new Map<RoleId, RoleRecord>([
+  [
+    'admin',
+    {
+      role: 'admin',
+      labelVi: 'Quản trị viên',
+      labelEn: 'Administrator',
+      description: 'Toàn quyền sử dụng tất cả module, quản lý tài khoản, phân quyền và xem nhật ký audit.',
+      isSystem: true,
+      locked: true,
+      permissions: createFullPermissions(),
+    },
+  ],
+  [
+    'engineer',
+    {
+      role: 'engineer',
+      labelVi: 'Kỹ sư EI',
+      labelEn: 'EI Engineer',
+      description: 'Thực thi đầy đủ tác vụ xử lý PDF, mẫu biểu và đồng bộ bản vẽ (mặc định không tải file .bat).',
+      isSystem: true,
+      locked: false,
+      permissions: createDefaultEngineerPermissions(),
+    },
+  ],
+  [
+    'guest',
+    {
+      role: 'guest',
+      labelVi: 'Khách',
+      labelEn: 'Guest',
+      description: 'Quyền truy cập giới hạn theo ma trận phân quyền do Quản trị viên cấp.',
+      isSystem: true,
+      locked: false,
+      permissions: createDefaultGuestPermissions(),
+    },
+  ],
+]);
 
 const users = new Map<string, StoredUser>();
 const sessions = new Map<string, SessionRecord>();
@@ -221,15 +226,41 @@ function seedAccounts(): void {
 
 seedAccounts();
 
+function countUsersWithRole(roleId: RoleId): number {
+  let count = 0;
+  for (const user of users.values()) {
+    if (user.role === roleId) count += 1;
+  }
+  return count;
+}
+
+function toPublicRoleRow(record: RoleRecord) {
+  return {
+    role: record.role,
+    labelVi: record.labelVi,
+    labelEn: record.labelEn,
+    description: record.description,
+    isSystem: record.isSystem,
+    locked: record.locked,
+    userCount: countUsersWithRole(record.role),
+    permissions: clonePermissionMatrix(record.permissions),
+  };
+}
+
+function listPublicRoles() {
+  return Array.from(roleStore.values()).map(toPublicRoleRow);
+}
+
 function toPublicUser(user: StoredUser) {
+  const roleMeta = roleStore.get(user.role);
   return {
     username: user.username,
     fullName: user.fullName,
     email: user.email,
     department: user.department,
     role: user.role,
-    roleLabelVi: ROLE_META[user.role].labelVi,
-    roleLabelEn: ROLE_META[user.role].labelEn,
+    roleLabelVi: roleMeta?.labelVi ?? user.role,
+    roleLabelEn: roleMeta?.labelEn ?? user.role,
     active: user.active,
     authProvider: user.authProvider,
     hasPassword: user.hasPassword,
@@ -238,8 +269,10 @@ function toPublicUser(user: StoredUser) {
   };
 }
 
-function getEffectivePermissions(role: RoleId): PermissionMap {
-  return { ...rolePermissions[role] };
+function getEffectivePermissions(role: RoleId): PermissionMatrix {
+  const record = roleStore.get(role);
+  if (!record) return createEmptyPermissions();
+  return clonePermissionMatrix(record.permissions);
 }
 
 function extractBearerToken(req: Request): string | null {
@@ -272,37 +305,87 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
   next();
 }
 
-function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  if (!req.authUser) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
-    return;
-  }
-  if (!rolePermissions[req.authUser.role].admin_config) {
-    recordAudit(req.authUser.username, 'admin_config', 'access_denied', 'denied', `Bị từ chối truy cập ${req.path}.`);
-    res.status(403).json({ error: 'Bạn không có quyền quản trị để thực hiện thao tác này.' });
-    return;
-  }
-  next();
+function requirePermission(
+  moduleId: PermissionModuleId,
+  featureId?: string,
+  customError?: string,
+) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+      return;
+    }
+    const perms = getEffectivePermissions(req.authUser.role);
+    const allowed = featureId
+      ? hasFeaturePermission(perms, moduleId, featureId)
+      : hasModuleAccess(perms, moduleId);
+    if (!allowed) {
+      recordAudit(
+        req.authUser.username,
+        moduleId,
+        featureId ? `denied:${featureId}` : 'access_denied',
+        'denied',
+        `Bị từ chối truy cập ${req.path} (thiếu quyền ${featureId ? `${moduleId}.${featureId}` : moduleId}).`,
+      );
+      res.status(403).json({
+        error: customError || 'Tài khoản chưa được cấp quyền thực hiện thao tác này.',
+      });
+      return;
+    }
+    next();
+  };
 }
 
-function requireDrawingSyncAccess(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  if (!req.authUser) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
-    return;
-  }
-  if (!rolePermissions[req.authUser.role].server_drawing_sync) {
-    recordAudit(
-      req.authUser.username,
-      'server_drawing_sync',
-      'access_denied',
-      'denied',
-      `Bị từ chối truy cập ${req.path}.`,
-    );
-    res.status(403).json({ error: 'Tài khoản chưa được cấp quyền truy cập module Đồng bộ bản vẽ.' });
-    return;
-  }
-  next();
-}
+const requireAdminUsers = requirePermission(
+  'admin_config',
+  'manage_users',
+  'Bạn không có quyền quản lý tài khoản.',
+);
+const requireAdminRoles = requirePermission(
+  'admin_config',
+  'manage_roles',
+  'Bạn không có quyền quản lý phân quyền.',
+);
+const requireAdminAudit = requirePermission(
+  'admin_config',
+  'view_audit',
+  'Bạn không có quyền xem nhật ký audit.',
+);
+const requireSyncView = requirePermission(
+  'server_drawing_sync',
+  'view_tracking',
+  'Tài khoản chưa được cấp quyền xem bảng theo dõi bản vẽ.',
+);
+const requireSyncReview = requirePermission(
+  'server_drawing_sync',
+  'review_rows',
+  'Tài khoản chưa được cấp quyền duyệt/bỏ qua dòng bản vẽ.',
+);
+const requireSyncImport = requirePermission(
+  'server_drawing_sync',
+  'import_data',
+  'Tài khoản chưa được cấp quyền nhập dữ liệu bản vẽ.',
+);
+const requireSyncExport = requirePermission(
+  'server_drawing_sync',
+  'export_data',
+  'Tài khoản chưa được cấp quyền xuất báo cáo bản vẽ.',
+);
+const requireSyncRules = requirePermission(
+  'server_drawing_sync',
+  'manage_rules',
+  'Tài khoản chưa được cấp quyền quản lý bộ luật tên bản vẽ.',
+);
+const requireSyncDisciplines = requirePermission(
+  'server_drawing_sync',
+  'manage_disciplines',
+  'Tài khoản chưa được cấp quyền cấu hình bộ môn.',
+);
+const requireSyncLauncher = requirePermission(
+  'server_drawing_sync',
+  'download_launcher',
+  'Tài khoản chưa được cấp quyền tải bộ quét Run_scan (.bat).',
+);
 
 function isValidRuleGroup(value: unknown): value is RuleGroup {
   return value === 'must_have' || value === 'include' || value === 'exclude' || value === 'uprev';
@@ -546,7 +629,7 @@ function countActiveAdmins(): number {
 }
 
 function isValidRole(value: unknown): value is RoleId {
-  return value === 'admin' || value === 'engineer' || value === 'guest';
+  return typeof value === 'string' && roleStore.has(value);
 }
 
 function isValidRuntimeMode(value: unknown): value is 'intranet' | 'desktop' {
@@ -735,19 +818,118 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, user: toPublicUser(user) });
   });
 
-  app.get('/api/admin/roles', requireAuth, requireAdmin, (_req, res) => {
-    const rows = (['admin', 'engineer', 'guest'] as RoleId[]).map((role) => ({
-      role,
-      labelVi: ROLE_META[role].labelVi,
-      labelEn: ROLE_META[role].labelEn,
-      description: ROLE_META[role].description,
-      locked: role === 'admin',
-      permissions: getEffectivePermissions(role),
-    }));
-    res.json({ roles: rows });
+  app.get('/api/admin/roles', requireAuth, requireAdminRoles, (_req, res) => {
+    res.json({ roles: listPublicRoles() });
   });
 
-  app.put('/api/admin/roles', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/roles', requireAuth, requireAdminRoles, (req: AuthenticatedRequest, res) => {
+    const rawCode = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : '';
+    const labelVi = typeof req.body?.labelVi === 'string' ? req.body.labelVi.trim().slice(0, 60) : '';
+    const labelEn = typeof req.body?.labelEn === 'string' ? req.body.labelEn.trim().slice(0, 60) : '';
+    const description =
+      typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 200) : '';
+    const cloneFromRole = typeof req.body?.cloneFromRole === 'string' ? req.body.cloneFromRole.trim() : '';
+
+    if (!ROLE_ID_PATTERN.test(rawCode)) {
+      res.status(400).json({
+        error: 'Mã vai trò cần 2–32 ký tự chữ thường, số hoặc dấu gạch dưới (ví dụ: lead_ei).',
+      });
+      return;
+    }
+    if (roleStore.has(rawCode)) {
+      res.status(409).json({ error: `Mã vai trò "${rawCode}" đã tồn tại.` });
+      return;
+    }
+    if (!labelVi) {
+      res.status(400).json({ error: 'Vui lòng nhập tên hiển thị cho vai trò.' });
+      return;
+    }
+
+    const sourceRole = cloneFromRole ? roleStore.get(cloneFromRole) : undefined;
+    const initialPermissions = sourceRole
+      ? normalizePermissionMatrix(sourceRole.permissions, { allowAdminModule: false })
+      : createEmptyPermissions();
+
+    const record: RoleRecord = {
+      role: rawCode,
+      labelVi,
+      labelEn: labelEn || labelVi,
+      description: description || 'Vai trò tùy chỉnh do Quản trị viên tạo.',
+      isSystem: false,
+      locked: false,
+      permissions: initialPermissions,
+    };
+    roleStore.set(rawCode, record);
+    recordAudit(
+      req.authUser!.username,
+      'admin_config',
+      'create_role',
+      'ok',
+      `Tạo vai trò tùy chỉnh "${rawCode}" (${labelVi})${sourceRole ? `, sao chép từ ${sourceRole.role}` : ''}.`,
+    );
+    res.status(201).json({ role: toPublicRoleRow(record), roles: listPublicRoles() });
+  });
+
+  app.patch('/api/admin/roles/:roleId', requireAuth, requireAdminRoles, (req: AuthenticatedRequest, res) => {
+    const roleId = String(req.params.roleId || '').trim().toLowerCase();
+    const record = roleStore.get(roleId);
+    if (!record) {
+      res.status(404).json({ error: 'Không tìm thấy vai trò.' });
+      return;
+    }
+    if (record.locked) {
+      res.status(400).json({ error: 'Không thể chỉnh sửa vai trò Quản trị viên mặc định.' });
+      return;
+    }
+    if (typeof req.body?.labelVi === 'string' && req.body.labelVi.trim()) {
+      record.labelVi = req.body.labelVi.trim().slice(0, 60);
+    }
+    if (typeof req.body?.labelEn === 'string' && req.body.labelEn.trim()) {
+      record.labelEn = req.body.labelEn.trim().slice(0, 60);
+    }
+    if (typeof req.body?.description === 'string') {
+      record.description = req.body.description.trim().slice(0, 200);
+    }
+    recordAudit(
+      req.authUser!.username,
+      'admin_config',
+      'update_role_meta',
+      'ok',
+      `Cập nhật thông tin vai trò "${roleId}" (${record.labelVi}).`,
+    );
+    res.json({ role: toPublicRoleRow(record), roles: listPublicRoles() });
+  });
+
+  app.delete('/api/admin/roles/:roleId', requireAuth, requireAdminRoles, (req: AuthenticatedRequest, res) => {
+    const roleId = String(req.params.roleId || '').trim().toLowerCase();
+    const record = roleStore.get(roleId);
+    if (!record) {
+      res.status(404).json({ error: 'Không tìm thấy vai trò.' });
+      return;
+    }
+    if (record.isSystem || isBuiltinRoleId(roleId)) {
+      res.status(400).json({ error: 'Không thể xóa 3 vai trò gốc của hệ thống.' });
+      return;
+    }
+    const assigned = countUsersWithRole(roleId);
+    if (assigned > 0) {
+      res.status(400).json({
+        error: `Vai trò đang được gán cho ${assigned} tài khoản. Hãy chuyển các tài khoản đó sang vai trò khác trước khi xóa.`,
+      });
+      return;
+    }
+    roleStore.delete(roleId);
+    recordAudit(
+      req.authUser!.username,
+      'admin_config',
+      'delete_role',
+      'ok',
+      `Đã xóa vai trò tùy chỉnh "${roleId}" (${record.labelVi}).`,
+    );
+    res.json({ ok: true, roles: listPublicRoles() });
+  });
+
+  app.put('/api/admin/roles', requireAuth, requireAdminRoles, (req: AuthenticatedRequest, res) => {
     const incomingRoles = Array.isArray(req.body?.roles) ? req.body.roles : null;
     if (!incomingRoles) {
       res.status(400).json({ error: 'Dữ liệu phân quyền không hợp lệ.' });
@@ -755,46 +937,36 @@ async function startServer(): Promise<void> {
     }
 
     for (const item of incomingRoles) {
-      const role = item?.role;
+      const role = typeof item?.role === 'string' ? item.role : '';
       const perms = item?.permissions;
-      if (!isValidRole(role) || !perms || typeof perms !== 'object') continue;
-      if (role === 'admin') {
-        rolePermissions.admin = {
-          pdf_highlight: true,
-          pdf_splitting: true,
-          template_space: true,
-          server_drawing_sync: true,
-          admin_config: true,
-        };
+      const record = roleStore.get(role);
+      if (!record || !perms || typeof perms !== 'object') continue;
+      if (record.locked) {
+        record.permissions = createFullPermissions();
         continue;
       }
-      for (const modKey of MODULE_KEYS) {
-        if (typeof perms[modKey] === 'boolean') {
-          rolePermissions[role][modKey] = perms[modKey];
-        }
-      }
-      rolePermissions[role].admin_config = false;
+      record.permissions = normalizePermissionMatrix(perms, {
+        isAdminLocked: false,
+        allowAdminModule: false,
+      });
     }
 
-    recordAudit(req.authUser!.username, 'admin_config', 'update_roles', 'ok', 'Cập nhật ma trận phân quyền theo vai trò.');
-    res.json({
-      roles: (['admin', 'engineer', 'guest'] as RoleId[]).map((role) => ({
-        role,
-        labelVi: ROLE_META[role].labelVi,
-        labelEn: ROLE_META[role].labelEn,
-        description: ROLE_META[role].description,
-        locked: role === 'admin',
-        permissions: getEffectivePermissions(role),
-      })),
-    });
+    recordAudit(
+      req.authUser!.username,
+      'admin_config',
+      'update_roles',
+      'ok',
+      'Cập nhật ma trận phân quyền 2 tầng theo vai trò.',
+    );
+    res.json({ roles: listPublicRoles() });
   });
 
-  app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
+  app.get('/api/admin/users', requireAuth, requireAdminUsers, (_req, res) => {
     const list = Array.from(users.values()).map(toPublicUser);
-    res.json({ users: list });
+    res.json({ users: list, roles: listPublicRoles() });
   });
 
-  app.patch('/api/admin/users/:username', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/admin/users/:username', requireAuth, requireAdminUsers, (req: AuthenticatedRequest, res) => {
     const targetKey = String(req.params.username || '').trim().toLowerCase();
     const target = users.get(targetKey);
     if (!target) {
@@ -844,7 +1016,7 @@ async function startServer(): Promise<void> {
     res.json({ user: toPublicUser(target) });
   });
 
-  app.delete('/api/admin/users/:username', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/admin/users/:username', requireAuth, requireAdminUsers, (req: AuthenticatedRequest, res) => {
     const targetKey = String(req.params.username || '').trim().toLowerCase();
     const target = users.get(targetKey);
     if (!target) {
@@ -875,7 +1047,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, username: target.username });
   });
 
-  app.get('/api/admin/audit', requireAuth, requireAdmin, (req, res) => {
+  app.get('/api/admin/audit', requireAuth, requireAdminAudit, (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
     const entries = query
       ? auditLog.filter(
@@ -894,11 +1066,11 @@ async function startServer(): Promise<void> {
   // =====================================================================
   const largeJson = express.json({ limit: '25mb' });
 
-  app.get('/api/drawing-sync/state', requireAuth, requireDrawingSyncAccess, (_req, res) => {
+  app.get('/api/drawing-sync/state', requireAuth, requireSyncView, (_req, res) => {
     res.json(drawingSyncState);
   });
 
-  app.post('/api/drawing-sync/disciplines', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/disciplines', requireAuth, requireSyncDisciplines, (req: AuthenticatedRequest, res) => {
     const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
     if (!/^[A-Z0-9]{2,12}$/.test(rawCode)) {
       res.status(400).json({ error: 'Mã bộ môn cần 2–12 ký tự chữ/số không dấu (ví dụ: MEC, CIV, TEL).' });
@@ -951,7 +1123,7 @@ async function startServer(): Promise<void> {
     res.status(201).json({ discipline, state: drawingSyncState });
   });
 
-  app.patch('/api/drawing-sync/disciplines/:code', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/drawing-sync/disciplines/:code', requireAuth, requireSyncDisciplines, (req: AuthenticatedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
     if (!disc) {
@@ -977,7 +1149,7 @@ async function startServer(): Promise<void> {
     res.json({ discipline: disc, state: drawingSyncState });
   });
 
-  app.delete('/api/drawing-sync/disciplines/:code', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/drawing-sync/disciplines/:code', requireAuth, requireSyncDisciplines, (req: AuthenticatedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     if (drawingSyncState.disciplines.length <= 1) {
       res.status(400).json({ error: 'Cần giữ lại ít nhất một bộ môn.' });
@@ -999,7 +1171,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/drawing-sync/disciplines/:code/launcher',
     requireAuth,
-    requireAdmin,
+    requireSyncLauncher,
     (req: AuthenticatedRequest, res) => {
       const rawCode = String(req.params.code || '').trim().toUpperCase();
       if (!/^[A-Z0-9]{2,12}$/.test(rawCode)) {
@@ -1027,7 +1199,7 @@ async function startServer(): Promise<void> {
     },
   );
 
-  app.post('/api/drawing-sync/disciplines/:code/rules', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/disciplines/:code/rules', requireAuth, requireSyncRules, (req: AuthenticatedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
     if (!disc) {
@@ -1055,7 +1227,7 @@ async function startServer(): Promise<void> {
     res.status(201).json({ rule, state: drawingSyncState });
   });
 
-  app.patch('/api/drawing-sync/disciplines/:code/rules/:ruleId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/drawing-sync/disciplines/:code/rules/:ruleId', requireAuth, requireSyncRules, (req: AuthenticatedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     const ruleId = String(req.params.ruleId || '');
     const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
@@ -1072,7 +1244,7 @@ async function startServer(): Promise<void> {
     res.json({ state: drawingSyncState });
   });
 
-  app.delete('/api/drawing-sync/disciplines/:code/rules/:ruleId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.delete('/api/drawing-sync/disciplines/:code/rules/:ruleId', requireAuth, requireSyncRules, (req: AuthenticatedRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     const ruleId = String(req.params.ruleId || '');
     const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
@@ -1086,7 +1258,7 @@ async function startServer(): Promise<void> {
     res.json({ state: drawingSyncState });
   });
 
-  app.post('/api/drawing-sync/scan', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/scan', largeJson, requireAuth, requireSyncImport, (req: AuthenticatedRequest, res) => {
     const code = typeof req.body?.discipline === 'string' ? req.body.discipline.trim().toUpperCase() : '';
     const files: ScanInputFile[] = Array.isArray(req.body?.files)
       ? req.body.files
@@ -1118,7 +1290,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/drawing-sync/analyze', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/analyze', largeJson, requireAuth, requireSyncRules, (req: AuthenticatedRequest, res) => {
     const code = typeof req.body?.discipline === 'string' ? req.body.discipline.trim().toUpperCase() : '';
     const disc = drawingSyncState.disciplines.find((d) => d.code.toUpperCase() === code);
     if (!disc) {
@@ -1149,7 +1321,7 @@ async function startServer(): Promise<void> {
     res.json({ added, state: drawingSyncState });
   });
 
-  app.post('/api/drawing-sync/suggestions/review', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/suggestions/review', requireAuth, requireSyncRules, (req: AuthenticatedRequest, res) => {
     const accepted = new Set<string>(Array.isArray(req.body?.acceptedIds) ? req.body.acceptedIds.map(String) : []);
     const rejected = new Set<string>(Array.isArray(req.body?.rejectedIds) ? req.body.rejectedIds.map(String) : []);
     let applied = 0;
@@ -1184,7 +1356,7 @@ async function startServer(): Promise<void> {
     res.json({ applied, state: drawingSyncState });
   });
 
-  app.post('/api/drawing-sync/rows/from-link', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/rows/from-link', requireAuth, requireSyncReview, (req: AuthenticatedRequest, res) => {
     const discipline = typeof req.body?.discipline === 'string' ? req.body.discipline.trim().toUpperCase() : '';
     const folderPath = typeof req.body?.folderPath === 'string' ? req.body.folderPath.trim() : '';
     if (!discipline || !folderPath) {
@@ -1206,7 +1378,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.patch('/api/drawing-sync/rows/bulk', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/drawing-sync/rows/bulk', requireAuth, requireSyncReview, (req: AuthenticatedRequest, res) => {
     const status = req.body?.status;
     if (status !== 'active' && status !== 'ignored' && status !== 'pending_review') {
       res.status(400).json({ error: 'Trạng thái cập nhật hàng loạt không hợp lệ.' });
@@ -1240,7 +1412,7 @@ async function startServer(): Promise<void> {
     res.json({ updated, state: drawingSyncState });
   });
 
-  app.patch('/api/drawing-sync/rows/:rowId', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.patch('/api/drawing-sync/rows/:rowId', requireAuth, requireSyncReview, (req: AuthenticatedRequest, res) => {
     const rowId = String(req.params.rowId || '');
     const row = drawingSyncState.rows.find((r) => r.id === rowId);
     if (!row) {
@@ -1275,7 +1447,7 @@ async function startServer(): Promise<void> {
     res.json({ row, state: drawingSyncState });
   });
 
-  app.post('/api/drawing-sync/export', requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/export', requireAuth, requireSyncExport, (req: AuthenticatedRequest, res) => {
     const mode: ExportConflictMode = isValidConflictMode(req.body?.mode) ? req.body.mode : 'safe_rename';
     const dryRun = req.body?.dryRun !== false;
     const report = buildExportReport(drawingSyncState, mode, dryRun);
@@ -1289,7 +1461,7 @@ async function startServer(): Promise<void> {
     res.json({ report, state: drawingSyncState });
   });
 
-  app.get('/api/drawing-sync/excel/export', requireAuth, requireDrawingSyncAccess, async (req: AuthenticatedRequest, res) => {
+  app.get('/api/drawing-sync/excel/export', requireAuth, requireSyncExport, async (req: AuthenticatedRequest, res) => {
     try {
       const buffer = await buildExcelBuffer(drawingSyncState);
       const filename = `EI_Drawing_Status_${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -1306,7 +1478,7 @@ async function startServer(): Promise<void> {
     '/api/drawing-sync/excel/import',
     express.raw({ type: 'application/octet-stream', limit: '15mb' }),
     requireAuth,
-    requireDrawingSyncAccess,
+    requireSyncImport,
     async (req: AuthenticatedRequest, res) => {
       try {
         if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
@@ -1328,7 +1500,7 @@ async function startServer(): Promise<void> {
     },
   );
 
-  app.post('/api/drawing-sync/snapshot/import', largeJson, requireAuth, requireDrawingSyncAccess, (req: AuthenticatedRequest, res) => {
+  app.post('/api/drawing-sync/snapshot/import', largeJson, requireAuth, requireSyncImport, (req: AuthenticatedRequest, res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       res.status(400).json({ error: 'Dữ liệu snapshot JSON không hợp lệ.' });
       return;

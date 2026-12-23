@@ -1,14 +1,14 @@
 import type { ViewId } from './ui';
+import {
+  createDefaultGuestPermissions,
+  hasFeaturePermission,
+  hasModuleAccess,
+  type PermissionMatrix,
+  type PermissionModuleId,
+  type RoleId,
+} from '../shared/permissionsRegistry';
 
-export type RoleId = 'admin' | 'engineer' | 'guest';
-
-export interface PermissionMap {
-  pdf_highlight: boolean;
-  pdf_splitting: boolean;
-  template_space: boolean;
-  server_drawing_sync: boolean;
-  admin_config: boolean;
-}
+export type { PermissionMatrix, PermissionModuleId, RoleId };
 
 export interface AuthUser {
   username: string;
@@ -30,8 +30,10 @@ export interface RolePermissionRow {
   labelVi: string;
   labelEn: string;
   description: string;
+  isSystem: boolean;
   locked: boolean;
-  permissions: PermissionMap;
+  userCount: number;
+  permissions: PermissionMatrix;
 }
 
 export interface AuditEntry {
@@ -44,16 +46,17 @@ export interface AuditEntry {
   detail: string;
 }
 
-export const DEFAULT_GUEST_PERMISSIONS: PermissionMap = {
-  pdf_highlight: false,
-  pdf_splitting: false,
-  template_space: true,
-  server_drawing_sync: false,
-  admin_config: false,
-};
+export const DEFAULT_GUEST_PERMISSIONS: PermissionMatrix = createDefaultGuestPermissions();
 
-export function canAccessView(view: ViewId, permissions: PermissionMap): boolean {
+export function canAccessView(view: ViewId, permissions: PermissionMatrix): boolean {
   if (view === 'overview') return true;
-  if (view === 'admin_config') return Boolean(permissions.admin_config);
-  return Boolean(permissions[view]);
+  return hasModuleAccess(permissions, view);
+}
+
+export function canUseFeature(
+  permissions: PermissionMatrix,
+  moduleId: PermissionModuleId,
+  featureId: string,
+): boolean {
+  return hasFeaturePermission(permissions, moduleId, featureId);
 }

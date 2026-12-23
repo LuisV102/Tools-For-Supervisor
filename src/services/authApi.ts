@@ -1,7 +1,7 @@
 import type {
   AuditEntry,
   AuthUser,
-  PermissionMap,
+  PermissionMatrix,
   RoleId,
   RolePermissionRow,
 } from '../types/auth';
@@ -10,7 +10,7 @@ export interface AuthSessionResponse {
   token: string;
   runtimeMode: 'intranet' | 'desktop';
   user: AuthUser;
-  permissions: PermissionMap;
+  permissions: PermissionMatrix;
 }
 
 // Keep session bearer token strictly in memory (never written to localStorage/sessionStorage).
@@ -92,7 +92,7 @@ export async function logout(): Promise<void> {
 export async function fetchMe(): Promise<{
   runtimeMode: 'intranet' | 'desktop';
   user: AuthUser;
-  permissions: PermissionMap;
+  permissions: PermissionMatrix;
 }> {
   return apiRequest('/api/auth/me');
 }
@@ -122,8 +122,39 @@ export async function fetchRoles(): Promise<{ roles: RolePermissionRow[] }> {
   return apiRequest('/api/admin/roles');
 }
 
+export async function createRole(input: {
+  role: RoleId;
+  labelVi: string;
+  labelEn: string;
+  description: string;
+  cloneFromRole?: RoleId;
+}): Promise<{ role: RolePermissionRow; roles: RolePermissionRow[] }> {
+  return apiRequest('/api/admin/roles', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateRoleMeta(
+  roleId: RoleId,
+  patch: { labelVi?: string; labelEn?: string; description?: string },
+): Promise<{ role: RolePermissionRow; roles: RolePermissionRow[] }> {
+  return apiRequest(`/api/admin/roles/${encodeURIComponent(roleId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteRole(
+  roleId: RoleId,
+): Promise<{ ok: boolean; roles: RolePermissionRow[] }> {
+  return apiRequest(`/api/admin/roles/${encodeURIComponent(roleId)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function saveRoles(
-  roles: Array<{ role: RoleId; permissions: PermissionMap }>,
+  roles: Array<{ role: RoleId; permissions: PermissionMatrix }>,
 ): Promise<{ roles: RolePermissionRow[] }> {
   return apiRequest('/api/admin/roles', {
     method: 'PUT',
@@ -131,7 +162,7 @@ export async function saveRoles(
   });
 }
 
-export async function fetchUsers(): Promise<{ users: AuthUser[] }> {
+export async function fetchUsers(): Promise<{ users: AuthUser[]; roles: RolePermissionRow[] }> {
   return apiRequest('/api/admin/users');
 }
 
