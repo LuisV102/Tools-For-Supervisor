@@ -1,10 +1,15 @@
 import type {
+  AuditChainReport,
   AuditEntry,
   AuthUser,
   PermissionMatrix,
   RoleId,
   RolePermissionRow,
+  VaultFileCategory,
+  VaultFileRecord,
+  VaultStorageStats,
 } from '../types/auth';
+import type { CloudSyncBundle } from './cloudSyncService';
 
 export interface AuthSessionResponse {
   token: string;
@@ -184,7 +189,180 @@ export async function deleteManagedUser(
   });
 }
 
-export async function fetchAuditLog(query = ''): Promise<{ entries: AuditEntry[] }> {
+export async function fetchAuditLog(query = ''): Promise<{
+  entries: AuditEntry[];
+  integrity?: AuditChainReport;
+}> {
   const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
   return apiRequest(`/api/admin/audit${qs}`);
 }
+
+export async function fetchStorageStatus(): Promise<{
+  stats: VaultStorageStats;
+  integrity: AuditChainReport;
+}> {
+  return apiRequest('/api/admin/storage/status');
+}
+
+export async function verifyAuditIntegrity(): Promise<{ integrity: AuditChainReport }> {
+  return apiRequest('/api/admin/storage/audit/verify');
+}
+
+export async function rotateAuditArchive(maxAgeDays = 90): Promise<{
+  result: { archivedCount: number; remainingCount: number; archiveFile: string | null };
+  stats: VaultStorageStats;
+  integrity: AuditChainReport;
+}> {
+  return apiRequest('/api/admin/storage/audit/rotate', {
+    method: 'POST',
+    body: JSON.stringify({ maxAgeDays }),
+  });
+}
+
+export async function fetchVaultFiles(filter?: {
+  module?: string;
+  category?: VaultFileCategory;
+}): Promise<{ files: VaultFileRecord[] }> {
+  const params = new URLSearchParams();
+  if (filter?.module) params.set('module', filter.module);
+  if (filter?.category) params.set('category', filter.category);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return apiRequest(`/api/admin/vault/files${qs}`);
+}
+
+export async function uploadVaultFile(
+  file: File,
+  options: { module: string; category: VaultFileCategory; discipline?: string },
+): Promise<{ file: VaultFileRecord; stats: VaultStorageStats }> {
+  const headers = new Headers();
+  headers.set('Content-Type', 'application/octet-stream');
+  headers.set('X-Vault-Filename', encodeURIComponent(file.name));
+  headers.set('X-Vault-Module', options.module);
+  headers.set('X-Vault-Category', options.category);
+  headers.set('X-Vault-Mime', file.type || 'application/octet-stream');
+  if (options.discipline) headers.set('X-Vault-Discipline', options.discipline);
+  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
+
+  const response = await fetch('/api/admin/vault/files', {
+    method: 'POST',
+    headers,
+    body: await file.arrayBuffer(),
+  });
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await response.json()) as Record<string, unknown>;
+  } catch {
+    payload = {};
+  }
+  if (!response.ok) {
+    throw new Error(typeof payload.error === 'string' ? payload.error : `Tải lên thất bại (${response.status})`);
+  }
+  return payload as { file: VaultFileRecord; stats: VaultStorageStats };
+}
+
+export async function downloadVaultFile(id: string, fallbackName: string): Promise<void> {
+  const headers = new Headers();
+  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
+  const response = await fetch(`/api/admin/vault/files/${encodeURIComponent(id)}/download`, {
+    method: 'GET',
+    headers,
+  });
+  if (!response.ok) {
+    let msg = `Tải xuống thất bại (${response.status})`;
+    try {
+      const errJson = (await response.json()) as { error?: string };
+      if (errJson.error) msg = errJson.error;
+    } catch {
+      // ignore non-JSON error
+    }
+    throw new Error(msg);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fallbackName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function deleteVaultFile(id: string): Promise<{ ok: boolean; stats: VaultStorageStats }> {
+  return apiRequest(`/api/admin/vault/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function exportEncryptedBackup(passphrase: string): Promise<string> {
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
+  const response = await fetch('/api/admin/storage/backup/export', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ passphrase }),
+  });
+  if (!response.ok) {
+    let msg = `Xuất sao lưu thất bại (${response.status})`;
+    try {
+      const errJson = (await response.json()) as { error?: string };
+      if (errJson.error) msg = errJson.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : `EI_Backup_${new Date().toISOString().slice(0, 10)}.eibak`;
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+export async function restoreEncryptedBackup(
+  file: File,
+  passphrase: string,
+): Promise<{ ok: boolean; stats: VaultStorageStats; integrity: AuditChainReport }> {
+  const headers = new Headers({
+    'Content-Type': 'application/octet-stream',
+    'X-Backup-Passphrase': encodeURIComponent(passphrase),
+  });
+  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
+  const response = await fetch('/api/admin/storage/backup/restore', {
+    method: 'POST',
+    headers,
+    body: await file.arrayBuffer(),
+  });
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await response.json()) as Record<string, unknown>;
+  } catch {
+    payload = {};
+  }
+  if (!response.ok) {
+    throw new Error(typeof payload.error === 'string' ? payload.error : `Khôi phục thất bại (${response.status})`);
+  }
+  return payload as { ok: boolean; stats: VaultStorageStats; integrity: AuditChainReport };
+}
+
+export async function fetchCloudSyncBundle(): Promise<{
+  bundle: CloudSyncBundle;
+}> {
+  return apiRequest('/api/admin/storage/cloud-bundle');
+}
+
+export async function applyCloudSyncBundle(
+  bundle: CloudSyncBundle,
+): Promise<{ ok: boolean; stats: VaultStorageStats; integrity: AuditChainReport }> {
+  return apiRequest('/api/admin/storage/cloud-bundle', {
+    method: 'POST',
+    body: JSON.stringify({ bundle }),
+  });
+}
+

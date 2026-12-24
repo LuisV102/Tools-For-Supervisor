@@ -13,6 +13,7 @@ import {
 } from '../services/authApi';
 import { clonePermissionMatrix } from '../shared/permissionsRegistry';
 import type {
+  AuditChainReport,
   AuditEntry,
   AuthUser,
   RoleId,
@@ -22,6 +23,7 @@ import type { LanguageCode, ThemeMode } from '../types/preferences';
 import type { AdminTab } from '../types/ui';
 import RolePermissionMatrix from './RolePermissionMatrix';
 import type { RoleModalSubmitPayload } from './RoleModal';
+import StorageSecurityTab from './StorageSecurityTab';
 
 interface AdminConfigViewProps {
   currentUsername: string;
@@ -50,6 +52,7 @@ export default function AdminConfigView({
   const [savedRoles, setSavedRoles] = useState<RolePermissionRow[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [auditIntegrity, setAuditIntegrity] = useState<AuditChainReport | null>(null);
   const [intranetPort, setIntranetPort] = useState('8080');
   const [bindHost, setBindHost] = useState('0.0.0.0');
   const [auditSearch, setAuditSearch] = useState('');
@@ -107,6 +110,7 @@ export default function AdminConfigView({
     try {
       const res = await fetchAuditLog(query);
       setAuditEntries(res.entries);
+      setAuditIntegrity(res.integrity || null);
     } catch (err) {
       setNotice({
         type: 'err',
@@ -307,6 +311,7 @@ export default function AdminConfigView({
               { id: 'rbac', label: isEn ? 'Access' : 'Phân quyền' },
               { id: 'users', label: isEn ? 'Accounts' : 'Tài khoản' },
               { id: 'audit', label: isEn ? 'Audit Log' : 'Nhật ký Audit' },
+              { id: 'storage', label: isEn ? 'Storage & Vault' : 'Lưu trữ & Bảo mật' },
               { id: 'environment', label: isEn ? 'Preferences' : 'Cài đặt chung' },
             ] as const
           ).map((item) => (
@@ -497,11 +502,30 @@ export default function AdminConfigView({
       {tab === 'audit' && (
         <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="flex flex-col gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-sm font-semibold text-slate-950 dark:text-slate-100">
-              {isEn
-                ? 'Activity Audit Log'
-                : 'Bảng nhật ký thao tác (Audit Log)'}
-            </h2>
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-slate-950 dark:text-slate-100">
+                {isEn
+                  ? 'Activity Audit Log'
+                  : 'Bảng nhật ký thao tác (Audit Log)'}
+              </h2>
+              {auditIntegrity && (
+                <div
+                  className={`text-[11px] font-mono ${
+                    auditIntegrity.intact
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-700 dark:text-red-400'
+                  }`}
+                >
+                  {auditIntegrity.intact
+                    ? isEn
+                      ? `Hash chain intact · ${auditIntegrity.checkedCount} entries`
+                      : `Chuỗi toàn vẹn · ${auditIntegrity.checkedCount} bản ghi`
+                    : isEn
+                      ? `Chain mismatch at #${auditIntegrity.brokenAtSeq}`
+                      : `Cảnh báo sai lệch tại #${auditIntegrity.brokenAtSeq}`}
+                </div>
+              )}
+            </div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -588,6 +612,10 @@ export default function AdminConfigView({
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'storage' && (
+        <StorageSecurityTab language={language} onNotice={setNotice} />
       )}
 
       {tab === 'environment' && (

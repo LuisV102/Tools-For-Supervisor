@@ -1,0 +1,288 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed marker granting workspace admin privileges to a verified Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated private identity profile (PII) accessible strictly by the owning user or an admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "updatedAt"]
+    },
+    "CloudWorkspace": {
+      "title": "CloudWorkspace",
+      "description": "Root metadata document for an encrypted EI Automation Suite cloud sync workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "encryptionScheme": {
+          "type": "string",
+          "enum": ["AES-256-GCM+PBKDF2-SHA256"]
+        },
+        "lastSyncRevision": {
+          "type": "integer"
+        },
+        "lastChunkCount": {
+          "type": "integer"
+        },
+        "totalCipherBytes": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "name",
+        "ownerId",
+        "encryptionScheme",
+        "lastSyncRevision",
+        "lastChunkCount",
+        "totalCipherBytes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Subcollection entry authorizing a verified Google user to read or write encrypted workspace chunks.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "memberRole": {
+          "type": "string",
+          "enum": ["owner", "editor", "viewer"]
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "memberRole", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "EncryptedSyncChunk": {
+      "title": "EncryptedSyncChunk",
+      "description": "Single client-side AES-256-GCM encrypted chunk (roles, drawing meta, drawing rows shard, or vault catalog summary).",
+      "type": "object",
+      "properties": {
+        "chunkId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkType": {
+          "type": "string",
+          "enum": ["roles", "drawing_meta", "drawing_rows", "vault_catalog", "audit_meta"]
+        },
+        "scopeKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shardIndex": {
+          "type": "integer"
+        },
+        "totalShards": {
+          "type": "integer"
+        },
+        "cipherAlg": {
+          "type": "string",
+          "enum": ["AES-256-GCM"]
+        },
+        "kdfIterations": {
+          "type": "integer"
+        },
+        "saltB64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "ivB64": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 32
+        },
+        "ciphertextB64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 900000
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "plainBytes": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "chunkId",
+        "chunkType",
+        "scopeKey",
+        "shardIndex",
+        "totalShards",
+        "cipherAlg",
+        "kdfIterations",
+        "saltB64",
+        "ivB64",
+        "ciphertextB64",
+        "sha256",
+        "plainBytes",
+        "revision",
+        "ownerId",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConnectionProbe": {
+      "title": "ConnectionProbe",
+      "description": "Read-only connectivity probe document path used solely by startup testConnection().",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": ["status"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin role lookup markers; read-only to self/admin and never self-assignable."
+    },
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated PII profile documents readable and writable only by the owning verified user or admin."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/CloudWorkspace" },
+      "description": "Root workspace metadata controlling encrypted sync ownership and revision counters."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Authorized Google Auth members for a workspace (Master Gate relational source of truth)."
+    },
+    "/workspaces/{workspaceId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/EncryptedSyncChunk" },
+      "description": "Client-side AES-256-GCM encrypted sync chunks bounded well under Firestore 1 MiB document limits."
+    },
+    "/test/connection": {
+      "schema": { "$ref": "#/entities/ConnectionProbe" },
+      "description": "Startup connection probe path (no sensitive data)."
+    }
+  }
+}

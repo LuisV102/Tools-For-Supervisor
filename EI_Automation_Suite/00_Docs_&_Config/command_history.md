@@ -2,9 +2,9 @@
 
 > File này dùng đuôi `.md` (cùng thư mục với `DESIGN.md`) để không bị quy tắc `*.log` trong `.gitignore` tự động xóa giữa các phiên làm việc.
 
-## Trạng thái hiện tại (2026-12-23 03:11 — Đã lưu chốt phiên)
+## Trạng thái hiện tại (2026-12-23 20:56 — Đã lưu chốt phiên)
 
-- **Đã hoàn tất & kiểm thử `[001]`–`[034]`**:
+- **Đã hoàn tất & kiểm thử `[001]`–`[036]`**:
   - `[001]`–`[020]`: Khung ứng dụng React/Vite/Express, thanh ribbon thu gọn bên trái, Dynamic Island menu, UserMenu (Sáng/Tối, VI/EN, hồ sơ/đổi mật khẩu/đăng xuất), phân quyền RBAC (`admin`/`guest`), refactor đầy đủ module `mod_server_drawing_sync` (Python package + 9 unit tests + `exceljs` + giao diện 4 tab).
   - `[021]`: Việt hóa/Anh hóa đầy đủ `ServerDrawingSyncView` + 4 tab + `AddDisciplineModal`, chuyển đổi chế độ Tự phân tích / Bộ luật tùy chỉnh, thêm/cập nhật dòng từ đường dẫn đầy đủ (`/api/drawing-sync/rows/from-link`).
   - `[022]`: Gom các thao tác `Nhập Excel (.xlsx)`, `Nạp Snapshot JSON`, `Quét thư mục máy`, `Bộ luật & Gợi ý tên`, `Cấu hình bộ môn` vào menu `...` ở header.
@@ -42,12 +42,32 @@
     - Thu nhỏ cột **Trạng thái** (`w-[92px]`, căn giữa), thay chữ *Hoạt động / Active* bằng **dấu tích xanh**, bỏ hẳn nút chỉnh sửa tên ngay cạnh (chỉ giữ nút duyệt/bỏ qua cho dòng chờ duyệt và nút khôi phục cho dòng đã bỏ qua).
     - Bỏ dòng phụ thừa `{dwgCode} · {rowType}` áp dụng cho cả `ELE`, `INS` và mọi bộ môn khác.
     - Tách tên bản vẽ thành 2 dòng qua `splitDrawingDisplayName`: dòng 1 kết thúc tại **`SD`**, dòng 2 là tên chi tiết đã ẩn dấu `_` / `-` ngăn cách phía sau `SD` (`231/231` bản vẽ trong snapshot tách sạch, `0` lỗi). `compile_applet` & `lint_applet` pass.
+  - `[035]`: Triển khai **kiến trúc lưu trữ lai 3 tầng mã hóa bảo mật (Phase 1)** chạy độc lập bằng thư viện gốc Node.js (không thêm gói npm):
+    - Tạo `/server/storage/cryptoVault.ts`, `/server/storage/storageAdapter.ts`, `/server/storage/index.ts` với `StorageAdapter` thống nhất điều khiển qua `STORAGE_DRIVER=local|cloud` và `STORAGE_DATA_DIR`, khóa chính đọc từ `VAULT_MASTER_KEY` (tự sinh khóa tạm an toàn khi chạy thử nếu chưa khai báo).
+    - **Tầng 1 (Cấu trúc)**: phân mảnh mã hóa `AES-256-GCM` (`roles`, `users`, `drawing_sync_meta`, `drawing_rows_<DISC>`, `vault_index`), ghi nguyên tử (`tmp + fsync + rename`), tự dọn phân mảnh thừa.
+    - **Tầng 2 (Kho tệp nhị phân bảo mật)**: lưu PDF, Excel, snapshot, template mã hóa `AES-256-GCM` dưới tên UUID ẩn danh (`vault/<uuid>.enc`), giới hạn 50 MB & danh sách đuôi tệp an toàn (`.pdf/.xlsx/.xls/.csv/.json/.zip`), kiểm tra toàn vẹn `SHA-256` khi tải, tự lưu bản sao Excel/snapshot kèm trần giữ lại (`20` Excel / `30` snapshot mỗi bộ môn).
+    - **Tầng 3 (Nhật ký Audit chống sửa lén)**: chuỗi băm `SHA-256` (`seq`, `prevHash`, `hash`) kèm xác minh toàn vẹn trực tiếp và nén xoay vòng bản ghi cũ (>90 ngày) sang lưu trữ lạnh `gzip + AES-256-GCM`.
+    - **Sao lưu & Khôi phục di động**: xuất/nhập gói `.eibak` mã hóa bằng mật khẩu người dùng (`scryptSync` + salt ngẫu nhiên + `AES-256-GCM`).
+    - **Bảo vệ API & giao diện Quản trị**: thêm header chống suy diễn MIME/lưu cache, giới hạn tần suất (đăng nhập, tải tệp, sao lưu), kiểm tra quyền trên toàn bộ route `/api/admin/storage/*` và `/api/admin/vault/*`. Thêm tab **`Lưu trữ & Bảo mật`** (`StorageSecurityTab.tsx`) và huy hiệu toàn vẹn trong **Nhật ký Audit** (`AdminConfigView.tsx`).
+    - Cập nhật `.env.example` và `.gitignore` (`.ei_vault_data/`). Kiểm chứng: `compile_applet`, `lint_applet`, bộ kiểm thử khói mã hóa/vault/chuỗi băm/xoay vòng/sao lưu đều pass, dev server đã restart.
+  - `[036]`: Triển khai **đồng bộ đám mây mã hóa đầu-cuối (Giai đoạn 2 — Hybrid Cloud Sync)** trên Cloud Firestore + đăng nhập Google:
+    - Khởi tạo dự án Firebase (`apt-coyote-4m2sj`, database `ai-studio-eiautomationsuit-931efcd8-0ab5-4b27-810b-cc8ab7ac0391`), thiết lập `firebase-blueprint.json`, `security_spec.md`, và `firestore.rules` (đạt 0 lỗi ESLint với `@firebase/eslint-plugin-security-rules`, đã deploy qua `DeployRules`).
+    - Luật bảo mật áp dụng nguyên tắc mặc định từ chối, xác minh `email_verified == true`, quản trị gốc `bmtam0102@gmail.com` + bảng `/admins/{uid}`, cổng kiểm soát thành viên Workspace (`/workspaces/{workspaceId}/members/{uid}`), tách biệt hồ sơ cá nhân PII (`/users/{uid}/profile/info`), giới hạn kích thước phân mảnh và kiểm tra dấu thời gian `request.time`.
+    - Tạo `/src/services/firebaseClient.ts`, `/src/services/cloudCrypto.ts` (Web Crypto `AES-GCM` 256-bit + `PBKDF2-SHA-256` 210.000 vòng, tự chia nhỏ phân mảnh an toàn UTF-8 dưới 450 KB + kiểm tra `SHA-256`), `/src/services/cloudSyncService.ts`, `/src/components/CloudSyncPanel.tsx` và `/src/components/ErrorBoundary.tsx`.
+    - Bổ sung API `/api/admin/storage/cloud-bundle` (GET/POST, tuyệt đối loại trừ mật khẩu băm/salt/session token khi đồng bộ đám mây), tích hợp vào tab **Lưu trữ & Bảo mật** (`StorageSecurityTab.tsx`).
+    - Kiểm chứng: `compile_applet`, `lint_applet`, `CLOUD_CRYPTO_SMOKE_TESTS_PASSED`, `npx eslint firestore.rules` đều pass; đã restart dev server.
+  - **Chốt hỏi đáp cuối phiên (20:56)**:
+    - Firestore chỉ lưu dữ liệu cấu trúc đã mã hóa đầu-cuối (`roles`, `drawing_meta`, `drawing_rows`, `vault_catalog`, `audit_meta`), thông tin Workspace/thành viên/quản trị và hồ sơ riêng tư Google; **không lưu** mật khẩu/hash/token/khóa gốc hay file PDF/Excel/snapshot gốc.
+    - Gói miễn phí Firestore Enterprise giới hạn `50k` read / `40k` write / `50k` realtime update mỗi ngày (reset nửa đêm giờ TBD), tự dừng khi chạm trần chứ không tự trừ tiền.
+    - Khi nạp `snapshot.json`, server **tự động lưu mã hóa nội bộ** ngay vào `.ei_vault_data/structured/` và giữ tối đa 30 bản gốc tại `.ei_vault_data/vault/<uuid>.enc`; **không tự đẩy lên Firestore** (người dùng chủ động bấm **Đẩy lên** với mật khẩu đồng bộ riêng).
 
 ## Việc cần làm tiếp ở phiên sau
 
-1. **Tải lại file `Run_scan_<MÃ>.bat` mới nhất** từ menu **Update** trên web để áp dụng quy tắc `RLMU1..3` + `Up-Rev *` + tự lọc số ngày khi quét đợt tiếp theo.
-2. **Chốt cơ chế lưu dữ liệu vĩnh viễn**: Hiện `drawingSyncState` và cấu hình vai trò động (`roleStore`) chỉ lưu tạm trên RAM server (F5/đăng nhập lại vẫn còn, nhưng restart/sleep/redeploy sẽ mất). Chọn giữa:
-   - **Firestore** (phù hợp web chia sẻ nhiều người / nhiều thiết bị).
-   - **Lưu file JSON trực tiếp trên ổ cứng máy chủ** (phù hợp chạy nội bộ công ty).
-3. **Duyệt bộ luật sau khi nạp `snapshot.json` thực tế**: Xem & bật luật loại trừ như `Check List` / `Checklist` trong tab **Bộ luật & Gợi ý tên**.
-4. **Cấu trúc máy cá nhân người dùng**: `D:\Tambui\7_Project\2_Python\Tools_For_Supervisors\EI_Automation_Suite\02_Modules\mod_server_drawing_sync\1_Running\` (`run_scan.bat` + `snapshot.json`).
+1. **Chạy thử đồng bộ đám mây thực tế**: Vào **Cấu hình & Phân quyền → Lưu trữ & Bảo mật**, kết nối Google, nhập mật khẩu đồng bộ rồi bấm **Đẩy lên** / **Tải về**.
+2. **Tải lại file `Run_scan_<MÃ>.bat` mới nhất** từ menu **Update** trên web để áp dụng quy tắc `RLMU1..3` + `Up-Rev *` + tự lọc số ngày khi quét đợt tiếp theo.
+3. **Vận hành lâu dài & bảo mật**:
+   - Thiết lập biến môi trường **`VAULT_MASTER_KEY`** trên máy chủ khi triển khai thật để dữ liệu kho nội bộ giải mã xuyên suốt qua các lần khởi động lại.
+   - Rà soát định kỳ và kiểm thử phân quyền trong **`firestore.rules`** trước khi mở rộng thêm người dùng bên ngoài nhóm nội bộ.
+4. **Duyệt bộ luật sau khi nạp `snapshot.json` thực tế**: Xem & bật luật loại trừ như `Check List` / `Checklist` trong tab **Bộ luật & Gợi ý tên**.
+5. **Tùy chọn mở rộng tiếp theo**: Thêm giao diện quản lý thành viên Workspace đám mây, nối kho tệp đám mây cho PDF/Excel lớn, hoặc triển khai module kế tiếp (**PDF Highlight**, **PDF Splitting**, **Template Space**).
+6. **Cấu trúc máy cá nhân người dùng**: `D:\Tambui\7_Project\2_Python\Tools_For_Supervisors\EI_Automation_Suite\02_Modules\mod_server_drawing_sync\1_Running\` (`run_scan.bat` + `snapshot.json`).

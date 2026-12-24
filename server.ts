@@ -20,6 +20,17 @@ import {
   upsertRowFromFolderLinkIntoState,
 } from './server/drawingSyncEngine.ts';
 import { buildDisciplineLauncherBat } from './server/launcherGenerator.ts';
+import {
+  MAX_SNAPSHOTS_PER_DISCIPLINE,
+  MAX_VAULT_UPLOAD_BYTES,
+  VaultDecryptError,
+  createChainedAuditEntry,
+  decryptWithPassphrase,
+  encryptWithPassphrase,
+  storage,
+  type ChainedAuditEntry,
+  type VaultFileCategory,
+} from './server/storage/index.ts';
 import type {
   DisciplineConfig,
   DrawingRow,
@@ -79,15 +90,7 @@ interface SessionRecord {
   expiresAt: number;
 }
 
-interface AuditEntry {
-  id: string;
-  timestamp: string;
-  username: string;
-  module: string;
-  action: string;
-  result: 'ok' | 'denied' | 'error';
-  detail: string;
-}
+type AuditEntry = ChainedAuditEntry;
 
 interface AuthenticatedRequest extends Request {
   authUser?: StoredUser;
@@ -165,8 +168,76 @@ const roleStore = new Map<RoleId, RoleRecord>([
 
 const users = new Map<string, StoredUser>();
 const sessions = new Map<string, SessionRecord>();
-const auditLog: AuditEntry[] = [];
+let auditLog: ChainedAuditEntry[] = [];
 let drawingSyncState: SyncState = createInitialSyncState();
+
+const MAX_HOT_AUDIT_ENTRIES = 2000;
+let lastKnownPersistedDisciplines = new Set<string>();
+
+interface DrawingSyncMetaPayload {
+  version: string;
+  generatedAt: string;
+  disciplines: DisciplineConfig[];
+  suggestions: SyncState['suggestions'];
+  lastScans: SyncState['lastScans'];
+  exportHistory: SyncState['exportHistory'];
+}
+
+function persistRoles(): void {
+  const list = Array.from(roleStore.values());
+  storage.writeStructured('roles', list);
+}
+
+function persistUsers(): void {
+  const list = Array.from(users.values());
+  storage.writeStructured('users', list);
+}
+
+function persistDrawingSync(targetDisciplines?: string[]): void {
+  const meta: DrawingSyncMetaPayload = {
+    version: drawingSyncState.version,
+    generatedAt: drawingSyncState.generatedAt,
+    disciplines: drawingSyncState.disciplines,
+    suggestions: drawingSyncState.suggestions,
+    lastScans: drawingSyncState.lastScans,
+    exportHistory: drawingSyncState.exportHistory,
+  };
+  storage.writeStructured('drawing_sync_meta', meta);
+
+  const activeCodes = new Set(
+    drawingSyncState.disciplines.map((d) => d.code.toUpperCase().replace(/[^A-Z0-9]/g, '')),
+  );
+  const rowsByCode = new Map<string, DrawingRow[]>();
+  for (const row of drawingSyncState.rows) {
+    const code = row.discipline.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!code) continue;
+    const list = rowsByCode.get(code) || [];
+    list.push(row);
+    rowsByCode.set(code, list);
+  }
+
+  const codesToWrite = targetDisciplines && targetDisciplines.length > 0
+    ? targetDisciplines.map((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean)
+    : Array.from(activeCodes);
+
+  for (const code of codesToWrite) {
+    if (activeCodes.has(code)) {
+      storage.writeStructured(`drawing_rows_${code}`, rowsByCode.get(code) || []);
+    }
+  }
+
+  // Delete orphaned row chunks when a discipline is removed
+  for (const prevCode of lastKnownPersistedDisciplines) {
+    if (!activeCodes.has(prevCode)) {
+      storage.deleteStructured(`drawing_rows_${prevCode}`);
+    }
+  }
+  lastKnownPersistedDisciplines = activeCodes;
+}
+
+function persistAudit(): void {
+  storage.saveAuditEntries(auditLog);
+}
 
 function recordAudit(
   username: string,
@@ -175,8 +246,8 @@ function recordAudit(
   result: 'ok' | 'denied' | 'error',
   detail: string,
 ): void {
-  auditLog.unshift({
-    id: randomBytes(6).toString('hex'),
+  const prevEntry = auditLog.length > 0 ? auditLog[0] : null;
+  const nextEntry = createChainedAuditEntry(prevEntry, {
     timestamp: new Date().toISOString(),
     username,
     module,
@@ -184,8 +255,14 @@ function recordAudit(
     result,
     detail,
   });
-  if (auditLog.length > 250) {
-    auditLog.length = 250;
+  auditLog.unshift(nextEntry);
+  if (auditLog.length > MAX_HOT_AUDIT_ENTRIES) {
+    auditLog.length = MAX_HOT_AUDIT_ENTRIES;
+  }
+  try {
+    persistAudit();
+  } catch (err) {
+    console.warn('[audit] Failed to persist audit entry:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -223,10 +300,85 @@ function seedAccounts(): void {
     lastLoginAt: null,
   });
 
+  persistUsers();
   recordAudit('system', 'auth', 'seed_accounts', 'ok', 'Khởi tạo 2 tài khoản kiểm thử: admin (Quản trị viên) và guest (Khách).');
 }
 
-seedAccounts();
+function hydrateStores(): void {
+  const savedAudit = storage.loadAuditEntries();
+  if (savedAudit.length > 0) {
+    auditLog = savedAudit.sort((a, b) => b.seq - a.seq);
+  }
+
+  const savedRoles = storage.readStructured<RoleRecord[]>('roles');
+  if (Array.isArray(savedRoles) && savedRoles.length > 0) {
+    for (const item of savedRoles) {
+      if (!item || typeof item.role !== 'string' || !ROLE_ID_PATTERN.test(item.role)) continue;
+      if (item.role === 'admin') {
+        roleStore.set('admin', {
+          ...item,
+          isSystem: true,
+          locked: true,
+          permissions: createFullPermissions(),
+        });
+      } else {
+        roleStore.set(item.role, {
+          role: item.role,
+          labelVi: String(item.labelVi || item.role).slice(0, 60),
+          labelEn: String(item.labelEn || item.labelVi || item.role).slice(0, 60),
+          description: String(item.description || '').slice(0, 200),
+          isSystem: isBuiltinRoleId(item.role),
+          locked: false,
+          permissions: normalizePermissionMatrix(item.permissions, {
+            isAdminLocked: false,
+            allowAdminModule: false,
+          }),
+        });
+      }
+    }
+  } else {
+    persistRoles();
+  }
+
+  const savedUsers = storage.readStructured<StoredUser[]>('users');
+  if (Array.isArray(savedUsers) && savedUsers.length > 0) {
+    for (const item of savedUsers) {
+      if (!item || typeof item.username !== 'string' || !item.salt || !item.passwordHash) continue;
+      users.set(item.username.toLowerCase(), item);
+    }
+  }
+  if (users.size === 0) {
+    seedAccounts();
+  }
+
+  const savedMeta = storage.readStructured<DrawingSyncMetaPayload>('drawing_sync_meta');
+  if (savedMeta && Array.isArray(savedMeta.disciplines) && savedMeta.disciplines.length > 0) {
+    const mergedRows: DrawingRow[] = [];
+    const loadedCodes = new Set<string>();
+    for (const disc of savedMeta.disciplines) {
+      const code = disc.code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      loadedCodes.add(code);
+      const discRows = storage.readStructured<DrawingRow[]>(`drawing_rows_${code}`);
+      if (Array.isArray(discRows)) {
+        mergedRows.push(...discRows);
+      }
+    }
+    drawingSyncState = {
+      version: savedMeta.version || '2.0',
+      generatedAt: savedMeta.generatedAt || new Date().toISOString(),
+      disciplines: savedMeta.disciplines,
+      rows: mergedRows,
+      suggestions: Array.isArray(savedMeta.suggestions) ? savedMeta.suggestions : [],
+      lastScans: Array.isArray(savedMeta.lastScans) ? savedMeta.lastScans : [],
+      exportHistory: Array.isArray(savedMeta.exportHistory) ? savedMeta.exportHistory : [],
+    };
+    lastKnownPersistedDisciplines = loadedCodes;
+  } else {
+    persistDrawingSync();
+  }
+}
+
+hydrateStores();
 
 function countUsersWithRole(roleId: RoleId): number {
   let count = 0;
@@ -352,6 +504,11 @@ const requireAdminAudit = requirePermission(
   'admin_config',
   'view_audit',
   'Bạn không có quyền xem nhật ký audit.',
+);
+const requireAdminStorage = requirePermission(
+  'admin_config',
+  'manage_settings',
+  'Bạn không có quyền quản lý kho lưu trữ bảo mật và sao lưu.',
 );
 const requireSyncView = requirePermission(
   'server_drawing_sync',
@@ -667,16 +824,62 @@ function isValidRuntimeMode(value: unknown): value is 'intranet' | 'desktop' {
   return value === 'intranet' || value === 'desktop';
 }
 
+function createRateLimiter(maxHits: number, windowMs: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${req.path}:${ip}`;
+    const now = Date.now();
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      if (buckets.size > 500) {
+        for (const [k, v] of buckets.entries()) {
+          if (v.resetAt <= now) buckets.delete(k);
+        }
+      }
+      next();
+      return;
+    }
+    if (existing.count >= maxHits) {
+      res.status(429).json({
+        error: 'Quá nhiều yêu cầu trong thời gian ngắn. Vui lòng thử lại sau ít phút.',
+      });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
 async function startServer(): Promise<void> {
   const app = express();
+  app.set('trust proxy', 1);
+
+  const loginRateLimit = createRateLimiter(25, 5 * 60 * 1000);
+  const backupRateLimit = createRateLimiter(12, 5 * 60 * 1000);
+  const vaultDownloadRateLimit = createRateLimiter(60, 60 * 1000);
+
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
   const smallJson = express.json({ limit: '256kb' });
   const largeJsonRoutes = new Set([
     '/api/drawing-sync/scan',
     '/api/drawing-sync/analyze',
     '/api/drawing-sync/snapshot/import',
   ]);
+  const rawBodyRoutes = new Set([
+    '/api/drawing-sync/excel/import',
+    '/api/admin/vault/files',
+    '/api/admin/storage/backup/restore',
+  ]);
   app.use((req, res, next) => {
-    if (largeJsonRoutes.has(req.path)) {
+    if (largeJsonRoutes.has(req.path) || rawBodyRoutes.has(req.path)) {
       next();
       return;
     }
@@ -691,7 +894,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', loginRateLimit, (req, res) => {
     const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const runtimeMode: 'intranet' | 'desktop' = isValidRuntimeMode(req.body?.runtimeMode)
@@ -717,6 +920,7 @@ async function startServer(): Promise<void> {
     }
 
     user.lastLoginAt = new Date().toISOString();
+    persistUsers();
     const token = createSession(user.username, runtimeMode);
     recordAudit(user.username, 'auth', 'login', 'ok', `Đăng nhập thành công (${runtimeMode}).`);
 
@@ -774,6 +978,7 @@ async function startServer(): Promise<void> {
     };
 
     users.set(rawUsername, newUser);
+    persistUsers();
     const token = createSession(rawUsername, runtimeMode);
     recordAudit(rawUsername, 'auth', 'register', 'ok', 'Đăng ký tài khoản truyền thống (quyền mặc định: Khách).');
 
@@ -816,6 +1021,7 @@ async function startServer(): Promise<void> {
     user.fullName = fullName || user.username;
     user.email = email;
     user.department = department;
+    persistUsers();
 
     recordAudit(user.username, 'account', 'update_profile', 'ok', 'Cập nhật thông tin hồ sơ cá nhân.');
     res.json({ user: toPublicUser(user) });
@@ -844,6 +1050,7 @@ async function startServer(): Promise<void> {
     user.salt = nextCreds.salt;
     user.passwordHash = nextCreds.passwordHash;
     user.hasPassword = true;
+    persistUsers();
 
     recordAudit(user.username, 'account', 'change_password', 'ok', 'Đổi mật khẩu thành công.');
     res.json({ ok: true, user: toPublicUser(user) });
@@ -891,6 +1098,7 @@ async function startServer(): Promise<void> {
       permissions: initialPermissions,
     };
     roleStore.set(rawCode, record);
+    persistRoles();
     recordAudit(
       req.authUser!.username,
       'admin_config',
@@ -921,6 +1129,7 @@ async function startServer(): Promise<void> {
     if (typeof req.body?.description === 'string') {
       record.description = req.body.description.trim().slice(0, 200);
     }
+    persistRoles();
     recordAudit(
       req.authUser!.username,
       'admin_config',
@@ -950,6 +1159,7 @@ async function startServer(): Promise<void> {
       return;
     }
     roleStore.delete(roleId);
+    persistRoles();
     recordAudit(
       req.authUser!.username,
       'admin_config',
@@ -982,6 +1192,7 @@ async function startServer(): Promise<void> {
       });
     }
 
+    persistRoles();
     recordAudit(
       req.authUser!.username,
       'admin_config',
@@ -1037,6 +1248,7 @@ async function startServer(): Promise<void> {
       }
     }
 
+    persistUsers();
     recordAudit(
       req.authUser!.username,
       'admin_config',
@@ -1067,6 +1279,7 @@ async function startServer(): Promise<void> {
       if (session.username === target.username) sessions.delete(token);
     }
     users.delete(targetKey);
+    persistUsers();
 
     recordAudit(
       req.authUser!.username,
@@ -1089,8 +1302,378 @@ async function startServer(): Promise<void> {
             entry.detail.toLowerCase().includes(query),
         )
       : auditLog;
-    res.json({ entries });
+    const chainReport = storage.verifyAuditChain(auditLog);
+    res.json({ entries, integrity: chainReport });
   });
+
+  // =====================================================================
+  // Encrypted 3-Tier Storage, Binary Vault & Backup/Restore APIs (Admin)
+  // =====================================================================
+  app.get('/api/admin/storage/status', requireAuth, requireAdminStorage, (_req, res) => {
+    res.json({
+      stats: storage.getStats(auditLog.length),
+      integrity: storage.verifyAuditChain(auditLog),
+    });
+  });
+
+  app.get('/api/admin/storage/audit/verify', requireAuth, requireAdminAudit, (_req, res) => {
+    res.json({ integrity: storage.verifyAuditChain(auditLog) });
+  });
+
+  app.post('/api/admin/storage/audit/rotate', requireAuth, requireAdminStorage, (req: AuthenticatedRequest, res) => {
+    const rawDays = Number(req.body?.maxAgeDays);
+    const maxAgeDays = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(3650, Math.floor(rawDays)) : 90;
+    try {
+      const result = storage.rotateAuditEntries(maxAgeDays);
+      auditLog = storage.loadAuditEntries().sort((a, b) => b.seq - a.seq);
+      recordAudit(
+        req.authUser!.username,
+        'admin_config',
+        'rotate_audit',
+        'ok',
+        result.archivedCount > 0
+          ? `Đóng gói nén & mã hóa ${result.archivedCount} bản ghi audit cũ hơn ${maxAgeDays} ngày.`
+          : `Chưa có bản ghi audit nào cũ hơn ${maxAgeDays} ngày để lưu trữ lạnh.`,
+      );
+      res.json({
+        result,
+        stats: storage.getStats(auditLog.length),
+        integrity: storage.verifyAuditChain(auditLog),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể xoay vòng nhật ký.' });
+    }
+  });
+
+  app.get('/api/admin/vault/files', requireAuth, requireAdminStorage, (req, res) => {
+    const moduleFilter = typeof req.query.module === 'string' ? req.query.module.trim() : undefined;
+    const categoryRaw = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const validCategories = new Set<VaultFileCategory>(['pdf', 'excel', 'snapshot', 'template', 'other']);
+    const category = validCategories.has(categoryRaw as VaultFileCategory)
+      ? (categoryRaw as VaultFileCategory)
+      : undefined;
+    const files = storage.listVaultFiles({
+      module: moduleFilter || undefined,
+      category,
+    });
+    res.json({ files });
+  });
+
+  app.post(
+    '/api/admin/vault/files',
+    express.raw({ type: 'application/octet-stream', limit: MAX_VAULT_UPLOAD_BYTES }),
+    requireAuth,
+    requireAdminStorage,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          res.status(400).json({ error: 'Chưa nhận được nội dung tệp tải lên.' });
+          return;
+        }
+        const rawHeaderName = String(req.headers['x-vault-filename'] || 'upload.bin');
+        let originalName = rawHeaderName;
+        try {
+          originalName = decodeURIComponent(rawHeaderName);
+        } catch {
+          originalName = rawHeaderName;
+        }
+        const moduleName = String(req.headers['x-vault-module'] || 'general').trim();
+        const discipline = String(req.headers['x-vault-discipline'] || '').trim() || undefined;
+        const rawCategory = String(req.headers['x-vault-category'] || 'other').trim().toLowerCase();
+        const allowedCategories = new Set<VaultFileCategory>(['pdf', 'excel', 'snapshot', 'template', 'other']);
+        const category: VaultFileCategory = allowedCategories.has(rawCategory as VaultFileCategory)
+          ? (rawCategory as VaultFileCategory)
+          : 'other';
+
+        const meta = storage.putVaultFile({
+          buffer: req.body,
+          originalName,
+          mimeType: String(req.headers['x-vault-mime'] || 'application/octet-stream'),
+          category,
+          module: moduleName,
+          discipline,
+          uploadedBy: req.authUser!.username,
+        });
+        recordAudit(
+          req.authUser!.username,
+          'storage_vault',
+          'upload_file',
+          'ok',
+          `Mã hóa AES-256-GCM và lưu tệp "${meta.originalName}" (${meta.sizeBytes} bytes, kho ${meta.category}).`,
+        );
+        res.status(201).json({ file: meta, stats: storage.getStats(auditLog.length) });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể lưu tệp vào kho mã hóa.' });
+      }
+    },
+  );
+
+  app.get(
+    '/api/admin/vault/files/:id/download',
+    vaultDownloadRateLimit,
+    requireAuth,
+    requireAdminStorage,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const result = storage.readVaultFile(String(req.params.id || ''));
+        if (!result) {
+          res.status(404).json({ error: 'Không tìm thấy tệp trong kho lưu trữ.' });
+          return;
+        }
+        recordAudit(
+          req.authUser!.username,
+          'storage_vault',
+          'download_file',
+          'ok',
+          `Giải mã & tải tệp "${result.meta.originalName}" (${result.meta.sizeBytes} bytes).`,
+        );
+        const encoded = encodeURIComponent(result.meta.originalName);
+        res.setHeader('Content-Type', result.meta.mimeType || 'application/octet-stream');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${result.meta.originalName.replace(/[^\x20-\x7E]/g, '_')}"; filename*=UTF-8''${encoded}`,
+        );
+        res.send(result.buffer);
+      } catch (err) {
+        if (err instanceof VaultDecryptError) {
+          res.status(500).json({ error: err.message });
+          return;
+        }
+        res.status(500).json({ error: 'Lỗi giải mã tệp từ kho lưu trữ.' });
+      }
+    },
+  );
+
+  app.delete('/api/admin/vault/files/:id', requireAuth, requireAdminStorage, (req: AuthenticatedRequest, res) => {
+    const id = String(req.params.id || '');
+    const meta = storage.getVaultFileMeta(id);
+    if (!meta || !storage.deleteVaultFile(id)) {
+      res.status(404).json({ error: 'Không tìm thấy tệp để xóa.' });
+      return;
+    }
+    recordAudit(
+      req.authUser!.username,
+      'storage_vault',
+      'delete_file',
+      'ok',
+      `Xóa tệp đã mã hóa "${meta.originalName}" khỏi kho lưu trữ.`,
+    );
+    res.json({ ok: true, id, stats: storage.getStats(auditLog.length) });
+  });
+
+  app.post(
+    '/api/admin/storage/backup/export',
+    backupRateLimit,
+    requireAuth,
+    requireAdminStorage,
+    (req: AuthenticatedRequest, res) => {
+      const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
+      if (passphrase.length < 8) {
+        res.status(400).json({ error: 'Mật khẩu bảo vệ bản sao lưu cần ít nhất 8 ký tự.' });
+        return;
+      }
+      try {
+        const bundle = {
+          format: 'ei-encrypted-backup-v1',
+          exportedAt: new Date().toISOString(),
+          exportedBy: req.authUser!.username,
+          roles: Array.from(roleStore.values()),
+          users: Array.from(users.values()),
+          drawingSync: drawingSyncState,
+          auditLog,
+        };
+        const encrypted = encryptWithPassphrase(Buffer.from(JSON.stringify(bundle), 'utf8'), passphrase);
+        const filename = `EI_Backup_${new Date().toISOString().slice(0, 10)}.eibak`;
+        recordAudit(
+          req.authUser!.username,
+          'storage_vault',
+          'export_backup',
+          'ok',
+          `Xuất bản sao lưu mã hóa ${filename} (${encrypted.length} bytes).`,
+        );
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.send(encrypted);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Không thể tạo bản sao lưu.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/storage/backup/restore',
+    backupRateLimit,
+    express.raw({ type: 'application/octet-stream', limit: '40mb' }),
+    requireAuth,
+    requireAdminStorage,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          res.status(400).json({ error: 'Chưa nhận được tệp sao lưu (.eibak).' });
+          return;
+        }
+        const rawPassHeader = String(req.headers['x-backup-passphrase'] || '');
+        let passphrase = rawPassHeader;
+        try {
+          passphrase = decodeURIComponent(rawPassHeader);
+        } catch {
+          passphrase = rawPassHeader;
+        }
+        if (passphrase.length < 8) {
+          res.status(400).json({ error: 'Vui lòng nhập mật khẩu giải mã sao lưu (tối thiểu 8 ký tự).' });
+          return;
+        }
+        const plain = decryptWithPassphrase(req.body, passphrase);
+        const bundle = JSON.parse(plain.toString('utf8')) as {
+          format?: string;
+          roles?: RoleRecord[];
+          users?: StoredUser[];
+          drawingSync?: SyncState;
+          auditLog?: ChainedAuditEntry[];
+        };
+        if (bundle.format !== 'ei-encrypted-backup-v1' || !bundle.drawingSync || !Array.isArray(bundle.users)) {
+          res.status(400).json({ error: 'Cấu trúc tệp sao lưu không hợp lệ.' });
+          return;
+        }
+
+        if (Array.isArray(bundle.roles) && bundle.roles.length > 0) {
+          roleStore.clear();
+          for (const role of bundle.roles) {
+            if (!role || typeof role.role !== 'string' || !ROLE_ID_PATTERN.test(role.role)) continue;
+            roleStore.set(
+              role.role,
+              role.role === 'admin'
+                ? { ...role, isSystem: true, locked: true, permissions: createFullPermissions() }
+                : {
+                    ...role,
+                    isSystem: isBuiltinRoleId(role.role),
+                    locked: false,
+                    permissions: normalizePermissionMatrix(role.permissions, {
+                      isAdminLocked: false,
+                      allowAdminModule: false,
+                    }),
+                  },
+            );
+          }
+          persistRoles();
+        }
+
+        users.clear();
+        for (const u of bundle.users) {
+          if (!u || typeof u.username !== 'string' || !u.salt || !u.passwordHash) continue;
+          users.set(u.username.toLowerCase(), u);
+        }
+        persistUsers();
+
+        drawingSyncState = bundle.drawingSync;
+        persistDrawingSync();
+
+        if (Array.isArray(bundle.auditLog)) {
+          auditLog = bundle.auditLog.sort((a, b) => b.seq - a.seq);
+          persistAudit();
+        }
+
+        recordAudit(
+          req.authUser!.username,
+          'storage_vault',
+          'restore_backup',
+          'ok',
+          `Khôi phục bản sao lưu mã hóa (${drawingSyncState.rows.length} dòng bản vẽ, ${users.size} tài khoản).`,
+        );
+        res.json({
+          ok: true,
+          stats: storage.getStats(auditLog.length),
+          integrity: storage.verifyAuditChain(auditLog),
+        });
+      } catch (err) {
+        if (err instanceof VaultDecryptError) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể khôi phục tệp sao lưu.' });
+      }
+    },
+  );
+
+  app.get('/api/admin/storage/cloud-bundle', backupRateLimit, requireAuth, requireAdminStorage, (_req, res) => {
+    const chainReport = storage.verifyAuditChain(auditLog);
+    const bundle = {
+      format: 'ei-cloud-sync-v1',
+      exportedAt: new Date().toISOString(),
+      // Strictly exclude local user password hashes/salts and session tokens from cloud sync bundles.
+      roles: Array.from(roleStore.values()),
+      drawingSync: drawingSyncState,
+      vaultCatalog: storage.listVaultFiles(),
+      auditSummary: {
+        activeCount: auditLog.length,
+        archivedFiles: chainReport.archivedFiles,
+        intact: chainReport.intact,
+        tipHash: chainReport.tipHash,
+      },
+    };
+    res.json({ bundle });
+  });
+
+  app.post(
+    '/api/admin/storage/cloud-bundle',
+    backupRateLimit,
+    express.json({ limit: '25mb' }),
+    requireAuth,
+    requireAdminStorage,
+    (req: AuthenticatedRequest, res) => {
+      const bundle = req.body?.bundle as {
+        format?: string;
+        roles?: RoleRecord[];
+        drawingSync?: SyncState;
+      } | undefined;
+      if (!bundle || bundle.format !== 'ei-cloud-sync-v1' || !bundle.drawingSync) {
+        res.status(400).json({ error: 'Gói đồng bộ đám mây không hợp lệ.' });
+        return;
+      }
+      if (!Array.isArray(bundle.drawingSync.disciplines) || !Array.isArray(bundle.drawingSync.rows)) {
+        res.status(400).json({ error: 'Cấu trúc dữ liệu bản vẽ từ đám mây không hợp lệ.' });
+        return;
+      }
+
+      if (Array.isArray(bundle.roles) && bundle.roles.length > 0) {
+        roleStore.clear();
+        for (const role of bundle.roles) {
+          if (!role || typeof role.role !== 'string' || !ROLE_ID_PATTERN.test(role.role)) continue;
+          roleStore.set(
+            role.role,
+            role.role === 'admin'
+              ? { ...role, isSystem: true, locked: true, permissions: createFullPermissions() }
+              : {
+                  ...role,
+                  isSystem: isBuiltinRoleId(role.role),
+                  locked: false,
+                  permissions: normalizePermissionMatrix(role.permissions, {
+                    isAdminLocked: false,
+                    allowAdminModule: false,
+                  }),
+                },
+          );
+        }
+        persistRoles();
+      }
+
+      drawingSyncState = bundle.drawingSync;
+      persistDrawingSync();
+
+      recordAudit(
+        req.authUser!.username,
+        'storage_vault',
+        'cloud_sync_pull',
+        'ok',
+        `Đồng bộ dữ liệu mã hóa từ đám mây về máy chủ (${drawingSyncState.rows.length} dòng bản vẽ, ${roleStore.size} vai trò).`,
+      );
+      res.json({
+        ok: true,
+        stats: storage.getStats(auditLog.length),
+        integrity: storage.verifyAuditChain(auditLog),
+      });
+    },
+  );
 
   // =====================================================================
   // Drawing Sync & Status Updating APIs (mod_server_drawing_sync)
@@ -1150,6 +1733,7 @@ async function startServer(): Promise<void> {
     };
     drawingSyncState.disciplines.push(discipline);
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([rawCode]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'add_discipline', 'ok', `Thêm bộ môn mới: ${rawCode} (${label}).`);
     res.status(201).json({ discipline, state: drawingSyncState });
   });
@@ -1176,6 +1760,7 @@ async function startServer(): Promise<void> {
     if (typeof req.body?.active === 'boolean') disc.active = req.body.active;
 
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'update_discipline', 'ok', `Cập nhật cấu hình bộ môn ${code}.`);
     res.json({ discipline: disc, state: drawingSyncState });
   });
@@ -1195,6 +1780,7 @@ async function startServer(): Promise<void> {
     drawingSyncState.rows = drawingSyncState.rows.filter((r) => r.discipline.toUpperCase() !== code);
     drawingSyncState.suggestions = drawingSyncState.suggestions.filter((s) => s.discipline.toUpperCase() !== code);
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync();
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'delete_discipline', 'ok', `Đã xóa bộ môn ${code}.`);
     res.json({ ok: true, state: drawingSyncState });
   });
@@ -1254,6 +1840,7 @@ async function startServer(): Promise<void> {
     };
     disc.rules.push(rule);
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'add_rule', 'ok', `Thêm luật ${group}="${value}" cho ${code}.`);
     res.status(201).json({ rule, state: drawingSyncState });
   });
@@ -1272,6 +1859,7 @@ async function startServer(): Promise<void> {
     if (typeof req.body?.value === 'string' && req.body.value.trim()) rule.value = req.body.value.trim().slice(0, 120);
     if (isValidRuleGroup(req.body?.group)) rule.group = req.body.group;
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([]);
     res.json({ state: drawingSyncState });
   });
 
@@ -1285,6 +1873,7 @@ async function startServer(): Promise<void> {
     }
     disc.rules = disc.rules.filter((r) => r.id !== ruleId);
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'delete_rule', 'ok', `Xóa luật ${ruleId} khỏi ${code}.`);
     res.json({ state: drawingSyncState });
   });
@@ -1308,6 +1897,7 @@ async function startServer(): Promise<void> {
     }
     try {
       const summary = scanUploadedFilesIntoState(drawingSyncState, code, files);
+      persistDrawingSync([code]);
       recordAudit(
         req.authUser!.username,
         'server_drawing_sync',
@@ -1348,6 +1938,7 @@ async function startServer(): Promise<void> {
         added += 1;
       }
     }
+    persistDrawingSync([]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'analyze_patterns', 'ok', `Phân tích quy tắc tên ${code}: thêm ${added} gợi ý mới.`);
     res.json({ added, state: drawingSyncState });
   });
@@ -1383,6 +1974,7 @@ async function startServer(): Promise<void> {
       }
     }
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'review_suggestions', 'ok', `Duyệt gợi ý quy tắc: áp dụng ${applied} luật, từ chối ${rejected.size}.`);
     res.json({ applied, state: drawingSyncState });
   });
@@ -1396,6 +1988,7 @@ async function startServer(): Promise<void> {
     }
     try {
       const result = upsertRowFromFolderLinkIntoState(drawingSyncState, discipline, folderPath);
+      persistDrawingSync([discipline]);
       recordAudit(
         req.authUser!.username,
         'server_drawing_sync',
@@ -1433,6 +2026,7 @@ async function startServer(): Promise<void> {
       }
     }
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync();
     recordAudit(
       req.authUser!.username,
       'server_drawing_sync',
@@ -1474,6 +2068,7 @@ async function startServer(): Promise<void> {
     }
     if (typeof req.body?.notes === 'string') row.notes = req.body.notes.trim().slice(0, 500);
     drawingSyncState.generatedAt = new Date().toISOString();
+    persistDrawingSync([row.discipline]);
     recordAudit(req.authUser!.username, 'server_drawing_sync', 'update_row', 'ok', `Cập nhật dòng ${row.dwgCode || row.id} -> ${row.status}.`);
     res.json({ row, state: drawingSyncState });
   });
@@ -1496,6 +2091,8 @@ async function startServer(): Promise<void> {
     try {
       const buffer = await buildExcelBuffer(drawingSyncState);
       const filename = `EI_Drawing_Status_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      drawingSyncState.generatedAt = new Date().toISOString();
+      persistDrawingSync([]);
       recordAudit(req.authUser!.username, 'server_drawing_sync', 'export_excel', 'ok', `Xuất tệp Excel chuẩn ${filename}.`);
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -1517,6 +2114,20 @@ async function startServer(): Promise<void> {
           return;
         }
         drawingSyncState = await parseExcelBuffer(req.body, drawingSyncState);
+        persistDrawingSync();
+        try {
+          storage.putVaultFile({
+            buffer: req.body,
+            originalName: `import_${new Date().toISOString().slice(0, 10)}.xlsx`,
+            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            category: 'excel',
+            module: 'server_drawing_sync',
+            uploadedBy: req.authUser!.username,
+            maxPerScope: 20,
+          });
+        } catch (vaultErr) {
+          console.warn('[vault] Skipped archiving imported Excel:', vaultErr instanceof Error ? vaultErr.message : vaultErr);
+        }
         recordAudit(
           req.authUser!.username,
           'server_drawing_sync',
@@ -1538,6 +2149,25 @@ async function startServer(): Promise<void> {
     }
     try {
       drawingSyncState = mapPythonSnapshot(req.body as Record<string, unknown>, drawingSyncState);
+      persistDrawingSync();
+      try {
+        const snapshotRaw = Buffer.from(JSON.stringify(req.body), 'utf8');
+        const firstDisc = Array.isArray((req.body as { disciplines?: Array<{ code?: string }> }).disciplines)
+          ? (req.body as { disciplines: Array<{ code?: string }> }).disciplines[0]?.code
+          : undefined;
+        storage.putVaultFile({
+          buffer: snapshotRaw,
+          originalName: `snapshot_${firstDisc || 'all'}_${new Date().toISOString().slice(0, 10)}.json`,
+          mimeType: 'application/json',
+          category: 'snapshot',
+          module: 'server_drawing_sync',
+          discipline: firstDisc,
+          uploadedBy: req.authUser!.username,
+          maxPerScope: MAX_SNAPSHOTS_PER_DISCIPLINE,
+        });
+      } catch (vaultErr) {
+        console.warn('[vault] Skipped archiving imported snapshot:', vaultErr instanceof Error ? vaultErr.message : vaultErr);
+      }
       recordAudit(
         req.authUser!.username,
         'server_drawing_sync',
