@@ -4,6 +4,8 @@ import {
   Cloud,
   CloudDownload,
   CloudUpload,
+  Eye,
+  EyeOff,
   LogOut,
   RefreshCw,
   ShieldCheck,
@@ -24,6 +26,7 @@ import type { LanguageCode } from '../types/preferences';
 
 interface CloudSyncPanelProps {
   language: LanguageCode;
+  firestorePushAllowed?: boolean;
   onNotice: (notice: { type: 'ok' | 'err'; text: string } | null) => void;
   onSynced?: (stats: VaultStorageStats, integrity: AuditChainReport) => void;
 }
@@ -59,6 +62,7 @@ function extractReadableError(err: unknown, fallback: string): string {
 
 export default function CloudSyncPanel({
   language,
+  firestorePushAllowed = true,
   onNotice,
   onSynced,
 }: CloudSyncPanelProps) {
@@ -67,6 +71,7 @@ export default function CloudSyncPanel({
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [workspaceId, setWorkspaceId] = useState(DEFAULT_WORKSPACE_ID);
   const [passphrase, setPassphrase] = useState('');
+  const [showPassphrase, setShowPassphrase] = useState(false);
   const [summary, setSummary] = useState<CloudWorkspaceSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<'signin' | 'push' | 'pull' | null>(null);
@@ -137,16 +142,26 @@ export default function CloudSyncPanel({
     onNotice(null);
     await signOutCloudGoogle();
     setPassphrase('');
+    setShowPassphrase(false);
     setSummary(null);
   }
 
   async function handlePush() {
+    if (!firestorePushAllowed) {
+      onNotice({
+        type: 'err',
+        text: isEn
+          ? 'Cloud push is disabled while running in isolated temporary-key mode (.ei_vault_ephemeral/).'
+          : 'Đã tắt đẩy lên Firestore khi máy chủ đang chạy ở chế độ khóa tạm (.ei_vault_ephemeral/) để tránh ghi đè dữ liệu thật.',
+      });
+      return;
+    }
     if (passphrase.length < 8) {
       onNotice({
         type: 'err',
         text: isEn
-          ? 'Enter a cloud encryption passphrase (min 8 chars).'
-          : 'Nhập mật khẩu mã hóa đầu-cuối (tối thiểu 8 ký tự) trước khi đẩy lên đám mây.',
+          ? 'Enter a cloud sync passphrase (min 8 chars).'
+          : 'Nhập mật khẩu đồng bộ đám mây (tối thiểu 8 ký tự) trước khi đẩy lên.',
       });
       return;
     }
@@ -159,8 +174,8 @@ export default function CloudSyncPanel({
       onNotice({
         type: 'ok',
         text: isEn
-          ? `Encrypted and pushed ${nextSummary.lastChunkCount} chunks (rev ${nextSummary.lastSyncRevision}) to cloud.`
-          : `Đã mã hóa đầu-cuối và đẩy ${nextSummary.lastChunkCount} phân mảnh (lần ${nextSummary.lastSyncRevision}) lên đám mây.`,
+          ? `Client-side encrypted and pushed ${nextSummary.lastChunkCount} chunks (rev ${nextSummary.lastSyncRevision}) to Firestore.`
+          : `Đã mã hóa phía máy khách và đẩy ${nextSummary.lastChunkCount} phân mảnh (lần ${nextSummary.lastSyncRevision}) lên Firestore.`,
       });
     } catch (err) {
       onNotice({
@@ -180,8 +195,8 @@ export default function CloudSyncPanel({
       onNotice({
         type: 'err',
         text: isEn
-          ? 'Enter the cloud decryption passphrase (min 8 chars).'
-          : 'Nhập mật khẩu giải mã đám mây (tối thiểu 8 ký tự).',
+          ? 'Enter the cloud sync passphrase (min 8 chars).'
+          : 'Nhập mật khẩu đồng bộ đám mây (tối thiểu 8 ký tự) để giải mã.',
       });
       return;
     }
@@ -195,8 +210,8 @@ export default function CloudSyncPanel({
       onNotice({
         type: 'ok',
         text: isEn
-          ? `Decrypted and synced revision ${nextSummary.lastSyncRevision} from cloud.`
-          : `Đã giải mã và đồng bộ thành công bản đám mây lần ${nextSummary.lastSyncRevision} về máy chủ.`,
+          ? `Decrypted and synced revision ${nextSummary.lastSyncRevision} from Firestore.`
+          : `Đã giải mã và đồng bộ thành công bản đám mây lần ${nextSummary.lastSyncRevision} về máy chủ nội bộ.`,
       });
     } catch (err) {
       onNotice({
@@ -211,22 +226,22 @@ export default function CloudSyncPanel({
     }
   }
 
+  const passphraseTooShort = passphrase.length > 0 && passphrase.length < 8;
+
   return (
     <div className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
       <div className="flex flex-col gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <Cloud className="h-4 w-4 text-blue-700 dark:text-blue-400" />
-            <h2 className="text-sm font-semibold text-slate-950 dark:text-slate-100">
-              {isEn
-                ? 'Cross-Device Encrypted Cloud Sync'
-                : 'Đồng bộ đám mây mã hóa đầu-cuối (Giai đoạn 2)'}
-            </h2>
+            <h3 className="text-sm font-semibold text-slate-950 dark:text-slate-100">
+              {isEn ? 'Firestore Sync Bridge' : 'Cầu nối đồng bộ Firestore'}
+            </h3>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {isEn
-              ? 'Drawing rows, rules, roles, and vault catalogs are encrypted in your browser (AES-256-GCM) before reaching the cloud. Passwords and keys never leave the server.'
-              : 'Dữ liệu bản vẽ, bộ luật, phân quyền và danh mục tệp được mã hóa ngay trên trình duyệt (AES-256-GCM) trước khi gửi lên đám mây. Mật khẩu và khóa gốc không bao giờ rời máy chủ.'}
+              ? 'Manual push/pull only. Sends encrypted Tier 1 data + Tier 2 file catalog + Tier 3 status summary. Passwords, VAULT_MASTER_KEY, and raw PDF/Excel files never leave the server.'
+              : 'Chỉ chạy khi bấm Đẩy lên / Tải về. Đồng bộ dữ liệu Tầng 1 + danh mục Tầng 2 + tóm tắt Tầng 3. Mật khẩu tài khoản, VAULT_MASTER_KEY và tệp PDF/Excel gốc không bao giờ gửi lên đám mây.'}
           </p>
         </div>
 
@@ -301,26 +316,50 @@ export default function CloudSyncPanel({
             <div className="md:col-span-5 space-y-1">
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
                 {isEn
-                  ? 'End-to-End Encryption Passphrase (session memory only)'
-                  : 'Mật khẩu mã hóa đầu-cuối (chỉ giữ trong RAM phiên làm việc)'}
+                  ? 'Cloud Sync Passphrase (independent from VAULT_MASTER_KEY)'
+                  : 'Mật khẩu đồng bộ đám mây (tách riêng với VAULT_MASTER_KEY)'}
               </label>
-              <input
-                type="password"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                placeholder={
-                  isEn
-                    ? 'Enter passphrase (min 8 chars)'
-                    : 'Nhập mật khẩu đồng bộ (tối thiểu 8 ký tự)'
-                }
-                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-blue-700 focus:outline-none"
-              />
+              <div className="relative">
+                <input
+                  type={showPassphrase ? 'text' : 'password'}
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder={
+                    isEn
+                      ? 'Min 8 chars — kept in RAM only'
+                      : 'Tối thiểu 8 ký tự — chỉ giữ tạm trên RAM'
+                  }
+                  className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-3 pr-9 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-blue-700 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassphrase((v) => !v)}
+                  className="absolute inset-y-0 right-0 flex items-center px-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
+                >
+                  {showPassphrase ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+              {passphraseTooShort && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                  {isEn
+                    ? `Need ${8 - passphrase.length} more character(s) to unlock Push / Pull.`
+                    : `Cần nhập thêm ${8 - passphrase.length} ký tự nữa (tối thiểu 8 ký tự).`}
+                </p>
+              )}
             </div>
 
-            <div className="md:col-span-3 flex items-end gap-2">
+            <div className="md:col-span-3 flex items-start md:pt-[21px] gap-2">
               <button
                 type="button"
-                disabled={busy !== null || passphrase.length < 8}
+                disabled={busy !== null || passphrase.length < 8 || !firestorePushAllowed}
+                title={
+                  !firestorePushAllowed
+                    ? isEn
+                      ? 'Disabled in temporary-key mode to protect real cloud data'
+                      : 'Đã tắt trong chế độ khóa tạm để bảo vệ dữ liệu thật trên đám mây'
+                    : undefined
+                }
                 onClick={() => void handlePush()}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
@@ -351,37 +390,46 @@ export default function CloudSyncPanel({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-slate-100 dark:border-slate-800 pt-3 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-sans font-medium">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {summary?.exists
-                ? isEn
-                  ? `Revision #${summary.lastSyncRevision}`
-                  : `Bản đồng bộ #${summary.lastSyncRevision}`
-                : isEn
-                  ? 'No cloud snapshot yet'
-                  : 'Chưa có bản đồng bộ nào'}
-            </span>
-            {summary?.exists && (
-              <>
-                <span>
-                  {summary.lastChunkCount} {isEn ? 'encrypted chunks' : 'phân mảnh mã hóa'}
-                </span>
-                <span>{formatBytes(summary.totalCipherBytes)}</span>
-                {summary.updatedAtIso && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-3 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-sans font-medium">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {summary?.exists
+                  ? isEn
+                    ? `Cloud revision #${summary.lastSyncRevision}`
+                    : `Bản đồng bộ #${summary.lastSyncRevision}`
+                  : isEn
+                    ? 'No cloud snapshot yet'
+                    : 'Chưa có bản đồng bộ nào'}
+              </span>
+              {summary?.exists && (
+                <>
                   <span>
-                    {new Date(summary.updatedAtIso).toLocaleString(isEn ? 'en-US' : 'vi-VN')}
+                    {summary.lastChunkCount} {isEn ? 'encrypted chunks' : 'phân mảnh mã hóa'}
                   </span>
-                )}
-              </>
+                  <span>{formatBytes(summary.totalCipherBytes)}</span>
+                  {summary.updatedAtIso && (
+                    <span>
+                      {new Date(summary.updatedAtIso).toLocaleString(isEn ? 'en-US' : 'vi-VN')}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+            {summary?.exists && (
+              <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? 'Push verifies your passphrase matches the existing revision before overwriting.'
+                  : 'Hệ thống kiểm tra khớp mật khẩu cũ trước khi cho ghi đè lên bản đang lưu.'}
+              </span>
             )}
           </div>
         </div>
       ) : (
         <div className="px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
           {isEn
-            ? 'Connect your verified Google account above to push or pull end-to-end encrypted workspace data across devices.'
-            : 'Kết nối tài khoản Google đã xác minh ở trên để đẩy hoặc kéo dữ liệu mã hóa đầu-cuối giữa máy nội bộ và bản web trên nhiều thiết bị.'}
+            ? 'Connect your verified Google account above to push or pull data encrypted client-side before cloud upload.'
+            : 'Kết nối tài khoản Google đã xác minh ở trên để đẩy hoặc kéo dữ liệu mã hóa phía máy khách trước khi lên đám mây.'}
         </div>
       )}
     </div>

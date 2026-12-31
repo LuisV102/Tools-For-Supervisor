@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 .ei_vault_data/
+.ei_vault_ephemeral/

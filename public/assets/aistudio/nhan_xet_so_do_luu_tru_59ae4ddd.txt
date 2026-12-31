@@ -1,0 +1,50 @@
+NHẬN XÉT SƠ ĐỒ LƯU TRỮ DỮ LIỆU
+
+ĐÁNH GIÁ CHUNG
+Hướng thiết kế tốt, nhưng chưa đủ an toàn để chứa dữ liệu thật vì có hai lỗ hổng có thể làm mất dữ liệu vĩnh viễn. Đánh giá chỉ dựa trên sơ đồ, chưa xem mã nguồn hay cấu hình.
+
+Điểm ước lượng:
+- Bảo mật: 6/10
+- An toàn dữ liệu (chống mất mát): 4/10
+- Độ hoàn thiện: 6/10
+- Thân thiện người dùng: 5/10
+
+ĐIỂM TỐT
+Dữ liệu được mã hóa trước khi lên đám mây, file gốc và mật khẩu không lên Firestore, mật khẩu đồng bộ chỉ nằm trong RAM, và có nhật ký chuỗi băm.
+
+HAI LỖI NGHIÊM TRỌNG
+1. File gốc không có bản sao lưu. File .eibak chỉ gói Tầng 1, tài khoản và Tầng 3, còn đám mây chỉ có danh mục Tầng 2. Nếu hỏng ổ đĩa máy chủ, toàn bộ PDF, Excel và snapshot gốc sẽ mất. Cần đưa Tầng 2 vào .eibak, hoặc sao lưu kho này riêng.
+2. Khóa VAULT_MASTER_KEY tạm. Nếu khóa sinh ngẫu nhiên, khởi động lại là không giải mã được dữ liệu cũ. Nếu là khóa mặc định trong mã nguồn, việc mã hóa gần như vô nghĩa. Ứng dụng nên từ chối chạy khi chưa có khóa, kèm hướng dẫn tạo và cất giữ khóa.
+
+CÁC ĐIỂM BẢO MẬT CẦN LÀM RÕ
+- Mã hóa tại máy chủ: sơ đồ không cho thấy Tầng 1 và Tầng 3 có được mã hóa trên đĩa hay không.
+- "Đầu-cuối": máy chủ vẫn đọc được dữ liệu trước khi trình duyệt mã hóa. Nên gọi là "mã hóa phía máy khách trước khi lên đám mây".
+- Thuật toán: nên dùng AES-256-GCM, mỗi lần mã hóa một IV mới. Khóa từ mật khẩu và hash tài khoản nên dùng Argon2id (hoặc PBKDF2 đủ số vòng), có salt riêng.
+- Audit: chuỗi băm đơn thuần có thể bị người có quyền trên máy chủ tính lại toàn bộ. Cần ký số, hoặc định kỳ lưu băm cuối ra nơi độc lập.
+- Firestore: cần Security Rules mặc định từ chối, phân quyền đọc/ghi/xóa rõ ràng. Mã hóa không chống được việc xóa hay ghi đè.
+- Thành viên rời nhóm: nếu dùng chung mật khẩu đồng bộ, phải có quy trình đổi mật khẩu và mã hóa lại. Dữ liệu họ đã tải thì không thu hồi được.
+- Nạp file: kiểm tra chặt snapshot.json và Excel, không để file nhập vào tự cấp vai trò hay quyền quản trị.
+
+PHẦN CÒN THIẾU
+- Luồng khôi phục từ .eibak và quy trình diễn tập khôi phục.
+- Xử lý xung đột đồng bộ khi hai người cùng đẩy lên, và lịch sử phiên bản trên đám mây.
+- Chia nhỏ dữ liệu, vì mỗi tài liệu Firestore chỉ tối đa 1 MiB.
+- Đổi (xoay vòng) khóa chủ, HTTPS giữa trình duyệt và máy chủ, giới hạn số lần đăng nhập sai.
+
+THÂN THIỆN VỚI NGƯỜI DÙNG
+Người dùng phải quản lý tài khoản ứng dụng, tài khoản Google, mật khẩu đồng bộ và mật khẩu sao lưu, nên rất dễ nhầm hoặc quên. Nên:
+- Cảnh báo rõ "quên mật khẩu này là mất dữ liệu" và cấp mã khôi phục.
+- Hiển thị lần đồng bộ, sao lưu gần nhất và nhắc sao lưu định kỳ.
+- Cho xem trước thay đổi và xác nhận trước khi tải về ghi đè.
+- Trong sơ đồ, tách rõ "máy tính của bạn" và "máy chủ", vì hiện chưa biết máy chủ chạy tại chỗ hay từ xa.
+
+THỨ TỰ NÊN LÀM
+1. Sao lưu Tầng 2
+2. Bắt buộc khóa chủ
+3. Thử khôi phục trên máy trắng
+4. Security Rules
+5. Xử lý xung đột
+6. Cải thiện giao diện
+
+CÂU HỎI CẦN LÀM RÕ
+Máy chủ ứng dụng chạy trên máy cá nhân, máy chủ nội bộ hay dịch vụ đám mây? Câu trả lời sẽ quyết định cách cất khóa chủ và mức rủi ro thực tế.

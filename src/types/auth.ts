@@ -76,6 +76,40 @@ export interface VaultFileRecord {
   lastDownloadedAt: string | null;
 }
 
+export interface BackupHealthRecord {
+  lastSuccessAt: string | null;
+  lastAttemptAt: string | null;
+  lastStatus: 'ok' | 'error' | 'never';
+  lastDetail: string;
+  lastSnapshotId: string | null;
+  lastTarget: string | null;
+  staleOver48Hours: boolean;
+  hoursSinceLastSuccess: number | null;
+}
+
+export interface WriteLockStatus {
+  locked: boolean;
+  reason: string | null;
+  lockedBy: string | null;
+  lockedAt: string | null;
+  expiresAt: string | null;
+  lastRenewedAt: string | null;
+  ttlSeconds: number;
+  remainingSeconds: number;
+  inFlightWrites: number;
+  expiredWhileHeld: boolean;
+  backupTokenConfigured: boolean;
+}
+
+export interface VaultIntegrityDrillReport {
+  ok: boolean;
+  keyCheckValid: boolean | null;
+  checkedEncryptedCount: number;
+  skippedNonEncryptedCount: number;
+  failedFiles: Array<{ path: string; reason: string }>;
+  checkedAt: string;
+}
+
 export interface VaultStorageStats {
   driver: 'local' | 'cloud';
   configuredDriver: 'local' | 'cloud';
@@ -83,9 +117,19 @@ export interface VaultStorageStats {
   keyStatus: {
     algorithm: 'AES-256-GCM';
     persistentKeyConfigured: boolean;
-    keySource: 'env' | 'ephemeral';
+    keySource: 'env_32b' | 'env_legacy_passphrase' | 'ephemeral';
     keyFingerprint: string;
+    activeDataDir?: string;
+    ephemeralIsolated?: boolean;
+    firestorePushAllowed?: boolean;
+    canaryStatus?:
+      | 'verified'
+      | 'created'
+      | 'upgraded_verified'
+      | 'upgraded_confirmed_no_enc'
+      | 'ephemeral_skipped';
   };
+  backupHealth?: BackupHealthRecord;
   structuredBytes: number;
   vaultBytes: number;
   auditBytes: number;

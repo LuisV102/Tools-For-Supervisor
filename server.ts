@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
@@ -21,13 +22,21 @@ import {
 } from './server/drawingSyncEngine.ts';
 import { buildDisciplineLauncherBat } from './server/launcherGenerator.ts';
 import {
+  buildResticScript,
+  type ResticScriptMode,
+  type ResticScriptPlatform,
+} from './server/backupScriptGenerator.ts';
+import {
   MAX_SNAPSHOTS_PER_DISCIPLINE,
   MAX_VAULT_UPLOAD_BYTES,
   VaultDecryptError,
   createChainedAuditEntry,
   decryptWithPassphrase,
   encryptWithPassphrase,
+  maintenanceLock,
+  startupCanarySummary,
   storage,
+  verifyBackupToken,
   type ChainedAuditEntry,
   type VaultFileCategory,
 } from './server/storage/index.ts';
@@ -379,6 +388,16 @@ function hydrateStores(): void {
 }
 
 hydrateStores();
+
+if (startupCanarySummary?.confirmedNoEncAuditNeeded) {
+  recordAudit(
+    'system',
+    'storage_vault',
+    'init_key_check_confirmed_no_enc',
+    'ok',
+    `Đã xác nhận một lần (CONFIRM_INIT_KEY_CHECK_WITHOUT_ENC=true) và tạo key_check.enc khi kho có ${startupCanarySummary.skippedNonEncryptedFiles} tệp thường và 0 tệp .enc. Cần gỡ cờ này ngay.`,
+  );
+}
 
 function countUsersWithRole(roleId: RoleId): number {
   let count = 0;
@@ -860,12 +879,66 @@ async function startServer(): Promise<void> {
   const backupRateLimit = createRateLimiter(12, 5 * 60 * 1000);
   const vaultDownloadRateLimit = createRateLimiter(60, 60 * 1000);
 
-  app.use('/api', (_req, res, next) => {
+  const WRITE_LOCK_EXEMPT_PATHS = new Set([
+    '/api/auth/login',
+    '/api/auth/logout',
+    '/api/admin/storage/write-lock/acquire',
+    '/api/admin/storage/write-lock/renew',
+    '/api/admin/storage/write-lock/release',
+    '/api/admin/storage/backup-status',
+    '/api/admin/storage/vault/verify-all',
+    '/api/admin/storage/backup/export',
+  ]);
+  const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+  app.use('/api', (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
+
+    const fullApiPath = req.baseUrl + req.path;
+    if (MUTATING_METHODS.has(req.method) && !WRITE_LOCK_EXEMPT_PATHS.has(fullApiPath)) {
+      if (!maintenanceLock.beginWrite()) {
+        res.status(503).json({
+          error: 'Kho dữ liệu đang tạm khóa ghi để sao lưu 3-2-1. Vui lòng thử lại sau ít phút.',
+          writeLock: maintenanceLock.getStatus(),
+        });
+        return;
+      }
+      let released = false;
+      const releaseSlot = () => {
+        if (released) return;
+        released = true;
+        maintenanceLock.endWrite();
+      };
+      res.once('finish', releaseSlot);
+      res.once('close', releaseSlot);
+    }
+
     next();
   });
+
+  function requireAdminOrBackupToken(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+    const rawBackupToken = typeof req.headers['x-backup-token'] === 'string' ? req.headers['x-backup-token'] : '';
+    if (rawBackupToken) {
+      if (verifyBackupToken(rawBackupToken)) {
+        (req as AuthenticatedRequest & { backupActor?: string; isBackupTokenAuth?: boolean }).backupActor = 'restic_backup_token';
+        (req as AuthenticatedRequest & { isBackupTokenAuth?: boolean }).isBackupTokenAuth = true;
+        next();
+        return;
+      }
+      recordAudit('backup_token', 'storage_vault', 'backup_auth_denied', 'denied', `Từ chối X-Backup-Token không hợp lệ tại ${req.path}.`);
+      res.status(401).json({ error: 'Token sao lưu (X-Backup-Token) không hợp lệ hoặc chưa cấu hình BACKUP_LOCK_TOKEN.' });
+      return;
+    }
+    requireAuth(req, res, () => {
+      requireAdminStorage(req, res, () => {
+        (req as AuthenticatedRequest & { backupActor?: string; isBackupTokenAuth?: boolean }).backupActor = req.authUser?.username || 'admin';
+        (req as AuthenticatedRequest & { isBackupTokenAuth?: boolean }).isBackupTokenAuth = false;
+        next();
+      });
+    });
+  }
 
   const smallJson = express.json({ limit: '256kb' });
   const largeJsonRoutes = new Set([
@@ -1313,7 +1386,139 @@ async function startServer(): Promise<void> {
     res.json({
       stats: storage.getStats(auditLog.length),
       integrity: storage.verifyAuditChain(auditLog),
+      writeLock: maintenanceLock.getStatus(),
     });
+  });
+
+  app.post('/api/admin/storage/vault/verify-all', backupRateLimit, requireAuth, requireAdminStorage, (req: AuthenticatedRequest, res) => {
+    const report = storage.verifyAllVaultFiles();
+    recordAudit(
+      req.authUser!.username,
+      'storage_vault',
+      'verify_all_vault_files',
+      report.ok ? 'ok' : 'error',
+      `Kiểm tra toàn vẹn kho: ${report.checkedEncryptedCount} tệp .enc, bỏ qua ${report.skippedNonEncryptedCount} tệp thường, lỗi=${report.failedFiles.length}.`,
+    );
+    res.json({ report });
+  });
+
+  app.get('/api/admin/storage/write-lock', requireAuth, requireAdminStorage, (_req, res) => {
+    res.json({ writeLock: maintenanceLock.getStatus() });
+  });
+
+  app.post('/api/admin/storage/write-lock/acquire', requireAdminOrBackupToken, async (req: AuthenticatedRequest, res) => {
+    const actor = (req as AuthenticatedRequest & { backupActor?: string }).backupActor || 'backup';
+    const result = await maintenanceLock.acquire({
+      ttlSeconds: req.body?.ttlSeconds,
+      reason: req.body?.reason,
+      actor,
+      drainTimeoutMs: req.body?.drainTimeoutMs,
+    });
+    if (!result.ok) {
+      res.status(result.code === 'already_locked' ? 409 : 503).json({
+        error: result.error,
+        code: result.code,
+        writeLock: result.status,
+      });
+      return;
+    }
+    recordAudit(
+      actor,
+      'storage_vault',
+      'write_lock_acquire',
+      'ok',
+      `Tạm khóa ghi kho để sao lưu (TTL ${result.status.ttlSeconds}s, lý do: ${result.status.reason}).`,
+    );
+    res.json({ ok: true, lockId: result.lockId, writeLock: result.status });
+  });
+
+  app.post('/api/admin/storage/write-lock/renew', requireAdminOrBackupToken, (req: AuthenticatedRequest, res) => {
+    const lockId = typeof req.body?.lockId === 'string' ? req.body.lockId : '';
+    const result = maintenanceLock.renew({
+      lockId,
+      ttlSeconds: req.body?.ttlSeconds,
+    });
+    if (!result.ok) {
+      const actor = (req as AuthenticatedRequest & { backupActor?: string }).backupActor || 'backup';
+      recordAudit(actor, 'storage_vault', 'write_lock_renew_failed', 'error', result.error);
+      res.status(409).json({
+        error: result.error,
+        code: result.code,
+        writeLock: result.status,
+      });
+      return;
+    }
+    res.json({ ok: true, writeLock: result.status });
+  });
+
+  app.post('/api/admin/storage/write-lock/release', requireAdminOrBackupToken, (req: AuthenticatedRequest, res) => {
+    const isBackupTokenAuth = Boolean((req as AuthenticatedRequest & { isBackupTokenAuth?: boolean }).isBackupTokenAuth);
+    const actor = (req as AuthenticatedRequest & { backupActor?: string }).backupActor || 'backup';
+    const lockId = typeof req.body?.lockId === 'string' ? req.body.lockId : '';
+    const forceAdmin = !isBackupTokenAuth && req.body?.forceAdmin === true;
+    const result = maintenanceLock.release({ lockId, forceAdmin });
+    if (!result.ok) {
+      res.status(409).json({
+        error: result.error,
+        code: result.code,
+        writeLock: result.status,
+      });
+      return;
+    }
+    recordAudit(
+      actor,
+      'storage_vault',
+      'write_lock_release',
+      result.expiredBeforeRelease ? 'error' : 'ok',
+      result.expiredBeforeRelease
+        ? 'Khóa ghi đã tự hết hạn trước khi script yêu cầu mở — cần đánh dấu bản sao lưu KHÔNG đạt.'
+        : 'Đã mở khóa ghi tạm sau khi hoàn tất chặng sao lưu.',
+    );
+    res.json({
+      ok: true,
+      expiredBeforeRelease: result.expiredBeforeRelease,
+      writeLock: result.status,
+    });
+  });
+
+  app.post('/api/admin/storage/backup-status', requireAdminOrBackupToken, (req: AuthenticatedRequest, res) => {
+    const actor = (req as AuthenticatedRequest & { backupActor?: string }).backupActor || 'backup';
+    const status = req.body?.status === 'ok' ? 'ok' : 'error';
+    const detail = typeof req.body?.detail === 'string' ? req.body.detail : '';
+    const snapshotId = typeof req.body?.snapshotId === 'string' ? req.body.snapshotId : null;
+    const target = typeof req.body?.target === 'string' ? req.body.target : null;
+    const backupHealth = storage.recordBackupOutcome({
+      status,
+      detail,
+      snapshotId,
+      target,
+    });
+    recordAudit(
+      actor,
+      'storage_vault',
+      status === 'ok' ? 'restic_backup_ok' : 'restic_backup_failed',
+      status,
+      detail || (status === 'ok' ? 'Sao lưu restic thành công.' : 'Sao lưu restic thất bại.'),
+    );
+    res.json({ ok: true, backupHealth });
+  });
+
+  app.get('/api/admin/storage/restic-script', requireAuth, requireAdminStorage, (req: AuthenticatedRequest, res) => {
+    const rawPlatform = String(req.query.platform || 'linux').toLowerCase();
+    const rawMode = String(req.query.mode || 'backup').toLowerCase();
+    const platform: ResticScriptPlatform = rawPlatform === 'windows' ? 'windows' : 'linux';
+    const mode: ResticScriptMode = rawMode === 'restore' ? 'restore' : 'backup';
+    const { filename, contentType, content } = buildResticScript(platform, mode);
+    recordAudit(
+      req.authUser!.username,
+      'storage_vault',
+      'download_restic_script',
+      'ok',
+      `Tải script restic (${platform}/${mode}): ${filename}.`,
+    );
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(Buffer.from(content, 'utf8'));
   });
 
   app.get('/api/admin/storage/audit/verify', requireAuth, requireAdminAudit, (_req, res) => {
@@ -1596,6 +1801,13 @@ async function startServer(): Promise<void> {
   );
 
   app.get('/api/admin/storage/cloud-bundle', backupRateLimit, requireAuth, requireAdminStorage, (_req, res) => {
+    if (!storage.firestorePushAllowed) {
+      res.status(403).json({
+        error:
+          'Máy chủ đang chạy ở chế độ khóa tạm (.ei_vault_ephemeral/). Đã tắt đẩy dữ liệu lên Firestore để tránh ghi đè dữ liệu thật.',
+      });
+      return;
+    }
     const chainReport = storage.verifyAuditChain(auditLog);
     const bundle = {
       format: 'ei-cloud-sync-v1',

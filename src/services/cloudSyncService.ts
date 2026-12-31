@@ -301,18 +301,33 @@ export async function pushEncryptedCloudBundle(
     // Non-owner editors may already have membership managed by an admin.
   }
 
-  // 3. List existing chunk IDs so we can preserve immutable fields on update and remove stale shards.
+  // 3. List existing chunk IDs so we can verify passphrase, preserve immutable fields, and clean stale shards.
   const chunksColPath = `workspaces/${workspaceId}/chunks`;
   const existingIds = new Set<string>();
+  let sampleExistingChunk: StoredCloudChunkDoc | null = null;
   try {
     const existingSnap = await getDocs(
       query(collection(db, 'workspaces', workspaceId, 'chunks'), limit(MAX_CHUNKS_QUERY)),
     );
     for (const d of existingSnap.docs) {
       existingIds.add(d.id);
+      if (!sampleExistingChunk) {
+        sampleExistingChunk = d.data() as StoredCloudChunkDoc;
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, chunksColPath);
+  }
+
+  // Prevent accidentally overwriting an existing cloud snapshot with a different passphrase.
+  if (sampleExistingChunk) {
+    try {
+      await decryptEnvelopeToUtf8(sampleExistingChunk, passphrase);
+    } catch {
+      throw new Error(
+        'Mật khẩu đồng bộ không khớp với bản đang lưu trên Workspace này nên hệ thống đã chặn ghi đè. Hãy nhập đúng mật khẩu cũ hoặc đổi sang Mã Workspace mới.',
+      );
+    }
   }
 
   // 4. Write encrypted chunks.

@@ -2,9 +2,9 @@
 
 > File này dùng đuôi `.md` (cùng thư mục với `DESIGN.md`) để không bị quy tắc `*.log` trong `.gitignore` tự động xóa giữa các phiên làm việc.
 
-## Trạng thái hiện tại (2026-12-23 20:56 — Đã lưu chốt phiên)
+## Trạng thái hiện tại (2026-12-24 00:26 — Đã lưu chốt phiên)
 
-- **Đã hoàn tất & kiểm thử `[001]`–`[036]`**:
+- **Đã hoàn tất & kiểm thử `[001]`–`[037]`**:
   - `[001]`–`[020]`: Khung ứng dụng React/Vite/Express, thanh ribbon thu gọn bên trái, Dynamic Island menu, UserMenu (Sáng/Tối, VI/EN, hồ sơ/đổi mật khẩu/đăng xuất), phân quyền RBAC (`admin`/`guest`), refactor đầy đủ module `mod_server_drawing_sync` (Python package + 9 unit tests + `exceljs` + giao diện 4 tab).
   - `[021]`: Việt hóa/Anh hóa đầy đủ `ServerDrawingSyncView` + 4 tab + `AddDisciplineModal`, chuyển đổi chế độ Tự phân tích / Bộ luật tùy chỉnh, thêm/cập nhật dòng từ đường dẫn đầy đủ (`/api/drawing-sync/rows/from-link`).
   - `[022]`: Gom các thao tác `Nhập Excel (.xlsx)`, `Nạp Snapshot JSON`, `Quét thư mục máy`, `Bộ luật & Gợi ý tên`, `Cấu hình bộ môn` vào menu `...` ở header.
@@ -60,6 +60,17 @@
     - Firestore chỉ lưu dữ liệu cấu trúc đã mã hóa đầu-cuối (`roles`, `drawing_meta`, `drawing_rows`, `vault_catalog`, `audit_meta`), thông tin Workspace/thành viên/quản trị và hồ sơ riêng tư Google; **không lưu** mật khẩu/hash/token/khóa gốc hay file PDF/Excel/snapshot gốc.
     - Gói miễn phí Firestore Enterprise giới hạn `50k` read / `40k` write / `50k` realtime update mỗi ngày (reset nửa đêm giờ TBD), tự dừng khi chạm trần chứ không tự trừ tiền.
     - Khi nạp `snapshot.json`, server **tự động lưu mã hóa nội bộ** ngay vào `.ei_vault_data/structured/` và giữ tối đa 30 bản gốc tại `.ei_vault_data/vault/<uuid>.enc`; **không tự đẩy lên Firestore** (người dùng chủ động bấm **Đẩy lên** với mật khẩu đồng bộ riêng).
+  - `[037]`: Sắp xếp lại tab **Lưu trữ & Bảo mật** thành 3 vùng tách biệt rõ ràng kèm chốt bảo vệ mật khẩu đám mây (`StorageSecurityTab.tsx`, `CloudSyncPanel.tsx`, `cloudSyncService.ts`):
+    - Thêm dải chú thích 3 khóa độc lập trên đầu trang (*Kho máy chủ nội bộ* dùng `VAULT_MASTER_KEY`, *Đồng bộ đám mây* dùng mật khẩu đồng bộ riêng trên RAM, *Sao lưu `.eibak`* dùng mật khẩu file riêng).
+    - **Vùng 1 (Kho máy chủ nội bộ)**: sửa nhãn ô 1 thành `Máy chủ nội bộ`, đặt chung 4 ô thống kê + **Tầng 2 (Kho tệp)** + chuyển 2 nút **Kiểm tra chuỗi log / Nén log >90 ngày** sang dải **Tầng 3** riêng đúng chức năng.
+    - **Vùng 2 (Đồng bộ đám mây Firestore)**: thêm nút hiện/ẩn mật khẩu, nhắc khi nhập dưới 8 ký tự, và **chặn ghi đè khi mật khẩu đồng bộ không khớp với bản đang lưu trên Workspace**.
+    - **Vùng 3 (Sao lưu ngoại tuyến `.eibak`)**: tách sạch riêng **Xuất / Khôi phục** kèm nút hiện/ẩn mật khẩu. `compile_applet`, `lint_applet` pass, dev server đã restart.
+  - `[038]`: Khắc phục 2 hạng mục cốt lõi về vòng đời `VAULT_MASTER_KEY` và sao lưu/khôi phục 3-2-1 bằng `restic` (`cryptoVault.ts`, `storageAdapter.ts`, `maintenanceLock.ts`, `index.ts`, `backupScriptGenerator.ts`, `server.ts`, `StorageSecurityTab.tsx`, `CloudSyncPanel.tsx`, `authApi.ts`, `types/auth.ts`, `.env.example`, `.gitignore`):
+    - **Fail-closed `VAULT_MASTER_KEY` & canary `key_check.enc`**: nạp `dotenv/config` ngay đầu module; mặc định **dừng máy chủ** khi thiếu hoặc sai định dạng khóa (chỉ nhận 32-byte Base64 chuẩn hoặc 64-char Hex; nhánh mật khẩu cũ giữ nguyên `KEY_DERIVE_SALT` chỉ mở khi bật `ALLOW_LEGACY_PASSPHRASE_KEY=true`). Kiểm tra đủ nhánh `key_check.enc` (ghi nguyên tử `tmp + fsync + rename`, nâng cấp chỉ giải mã thử các tệp `.enc`, dừng & liệt kê file lỗi không ghi gì nếu hỏng, dừng yêu cầu cờ xác nhận một lần `CONFIRM_INIT_KEY_CHECK_WITHOUT_ENC=true` có ghi audit nếu kho có file nhưng 0 `.enc`).
+    - **Cô lập tuyệt đối khóa tạm**: chỉ cho phép khi `ALLOW_EPHEMERAL_KEY=true && NODE_ENV !== 'production'`, cố định đường dẫn `.ei_vault_ephemeral/`, kiểm tra symlink/chồng lấn đường dẫn thật bằng `realpathSync` trước khi xóa sạch mỗi lần khởi động, và **tắt đẩy lên Firestore** cả ở server lẫn UI.
+    - **Khóa ghi tạm có xác thực (`maintenanceLock.ts`)**: xác thực `X-Backup-Token` hằng thời gian (`BACKUP_LOCK_TOKEN`) hoặc phiên admin, chờ lệnh ghi đang dở (`inFlightWrites`) hoàn tất, tự hết hạn TTL khi mất điện/`kill -9`, hỗ trợ gia hạn định kỳ (`renew` trả `409 lock_expired` để script đánh dấu bản sao lưu KHÔNG đạt) và nút mở khóa khẩn cấp có xác nhận.
+    - **Sao lưu & khôi phục 3-2-1 bằng `restic`**: tạo script Windows (`.ps1`) & Linux (`.sh`) cho cả `backup` (khóa tạm → chờ ghi dở → `restic backup` toàn bộ `.ei_vault_data/` vào NAS → mở khóa ngay → `restic copy` lên đám mây; chế độ `--maintenance` chạy `forget --prune` và `check` trên cả 2 kho; hướng dẫn khởi tạo `--from-repo --copy-chunker-params` và thử Object Lock trước khi bật thật) và `restore` trên máy trắng. Thêm cảnh báo **quá 48 giờ** chưa có bản thành công và nút **Kiểm tra toàn vẹn toàn bộ kho** (chỉ đọc).
+    - Đổi nhãn *"Mã hóa đầu-cuối"* sang ***"Mã hóa phía máy khách trước khi lên đám mây"***. Kiểm chứng: `ALL_STORAGE_HARDENING_TESTS_PASSED`, `BASH_SYNTAX_OK`, `compile_applet`, `lint_applet` pass (lưu ý sandbox không cài `restic` nên bước khôi phục thực tế trên NAS/Cloud cần chạy trên máy có `restic`).
 
 ## Việc cần làm tiếp ở phiên sau
 

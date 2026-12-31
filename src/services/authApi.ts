@@ -7,7 +7,9 @@ import type {
   RolePermissionRow,
   VaultFileCategory,
   VaultFileRecord,
+  VaultIntegrityDrillReport,
   VaultStorageStats,
+  WriteLockStatus,
 } from '../types/auth';
 import type { CloudSyncBundle } from './cloudSyncService';
 
@@ -200,8 +202,60 @@ export async function fetchAuditLog(query = ''): Promise<{
 export async function fetchStorageStatus(): Promise<{
   stats: VaultStorageStats;
   integrity: AuditChainReport;
+  writeLock?: WriteLockStatus;
 }> {
   return apiRequest('/api/admin/storage/status');
+}
+
+export async function verifyAllVaultFiles(): Promise<{ report: VaultIntegrityDrillReport }> {
+  return apiRequest('/api/admin/storage/vault/verify-all', { method: 'POST' });
+}
+
+export async function forceReleaseWriteLock(): Promise<{
+  ok: boolean;
+  expiredBeforeRelease: boolean;
+  writeLock: WriteLockStatus;
+}> {
+  return apiRequest('/api/admin/storage/write-lock/release', {
+    method: 'POST',
+    body: JSON.stringify({ forceAdmin: true }),
+  });
+}
+
+export async function downloadResticScript(
+  platform: 'windows' | 'linux',
+  mode: 'backup' | 'restore',
+): Promise<string> {
+  const headers = new Headers();
+  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
+  const response = await fetch(
+    `/api/admin/storage/restic-script?platform=${encodeURIComponent(platform)}&mode=${encodeURIComponent(mode)}`,
+    { method: 'GET', headers },
+  );
+  if (!response.ok) {
+    let msg = `Tải script thất bại (${response.status})`;
+    try {
+      const errJson = (await response.json()) as { error?: string };
+      if (errJson.error) msg = errJson.error;
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new Error(msg);
+  }
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename =
+    match?.[1] || `ei_restic_${mode}.${platform === 'windows' ? 'ps1' : 'sh'}`;
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return filename;
 }
 
 export async function verifyAuditIntegrity(): Promise<{ integrity: AuditChainReport }> {
