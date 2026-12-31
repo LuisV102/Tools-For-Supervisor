@@ -187,6 +187,18 @@ fi
 
 SNAPSHOT_ID="$(restic -r "\${RESTIC_REPO_NAS}" \${NAS_PW_ARGS[@]+"\${NAS_PW_ARGS[@]}"} snapshots --tag "ei-vault" --latest 1 --json | node -e 'const a = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(a[0]?.short_id || "");')"
 
+# Gia hạn đồng bộ lần cuối ngay sau restic backup để phát hiện trường hợp máy chủ khởi động lại giữa chừng
+FINAL_RENEW_BODY="$(node -e 'console.log(JSON.stringify({lockId:process.argv[1],ttlSeconds:Number(process.argv[2])}))' "\${LOCK_ID}" "\${LOCK_TTL_SECONDS}")"
+if ! curl -fsS -m 10 -X POST "\${EI_SERVER_URL}/api/admin/storage/write-lock/renew" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Backup-Token: \${BACKUP_LOCK_TOKEN}" \\
+  -d "\${FINAL_RENEW_BODY}" >/dev/null 2>&1; then
+  release_lock
+  report_status "error" "Gia hạn khóa ghi cuối cùng ngay sau restic backup thất bại (có thể máy chủ đã khởi động lại hoặc TTL hết hạn) — bản \${SNAPSHOT_ID:-n/a} KHÔNG đạt." "\${SNAPSHOT_ID}" "nas"
+  echo "[LỖI] Bản sao lưu không đạt do xác nhận khóa ghi lần cuối thất bại!" >&2
+  exit 1
+fi
+
 # Kiểm tra khóa ghi có từng mất hiệu lực / gia hạn lỗi trong lúc sao lưu không
 if [[ -f "\${RENEW_FAILED_FLAG}" ]]; then
   release_lock
@@ -258,6 +270,9 @@ if (-not (Test-Path -LiteralPath $VaultDir -PathType Container)) {
 }
 
 $Headers = @{ 'X-Backup-Token' = $LockToken; 'Content-Type' = 'application/json' }
+# Nếu 2 kho dùng mật khẩu khác nhau, đặt RESTIC_FROM_PASSWORD_FILE cho kho NAS nguồn
+# và RESTIC_PASSWORD_FILE cho kho đám mây đích.
+$NasPwArgs = if ($env:RESTIC_FROM_PASSWORD_FILE) { @('--password-file', $env:RESTIC_FROM_PASSWORD_FILE) } else { @() }
 
 function Send-BackupStatus([string]$Status, [string]$Detail, [string]$SnapshotId = '', [string]$Target = 'nas+cloud') {
   try {
@@ -270,9 +285,9 @@ function Send-BackupStatus([string]$Status, [string]$Detail, [string]$SnapshotId
 
 if ($Maintenance) {
   Write-Host "[BẢO TRÌ] Chạy forget --prune và check trên CẢ HAI kho (NAS + Cloud)..."
-  & restic -r $RepoNas   forget --prune --keep-daily 14 --keep-weekly 8 --keep-monthly 12
+  & restic -r $RepoNas @NasPwArgs forget --prune --keep-daily 14 --keep-weekly 8 --keep-monthly 12
   if ($LASTEXITCODE -ne 0) { throw "forget --prune trên NAS thất bại." }
-  & restic -r $RepoNas   check --read-data-subset=10%
+  & restic -r $RepoNas @NasPwArgs check --read-data-subset=10%
   if ($LASTEXITCODE -ne 0) { throw "restic check trên NAS thất bại." }
 
   & restic -r $RepoCloud forget --prune --keep-daily 14 --keep-weekly 8 --keep-monthly 12
@@ -306,6 +321,8 @@ function Release-VaultLock {
 }
 
 $SnapshotId = ''
+$PendingErrorDetail = $null
+$PendingErrorTarget = 'nas'
 try {
   Write-Host "[1/5] Bật khóa ghi tạm (TTL=\${TtlSec}s) và chờ lệnh ghi đang dở hoàn tất..."
   $acqBody = @{ ttlSeconds = $TtlSec; reason = 'restic backup to NAS' } | ConvertTo-Json -Compress
@@ -330,23 +347,38 @@ try {
   } -ArgumentList $ServerUrl, $LockToken, $LockId, $TtlSec, $RenewSec, $RenewFailedFlag
 
   Write-Host "[2/5] Chạy restic backup toàn bộ $VaultDir -> NAS..."
-  & restic -r $RepoNas backup $VaultDir --exclude '**/.ei_vault_ephemeral/**' --exclude '*.tmp-*' --tag 'ei-vault' --verbose
+  & restic -r $RepoNas @NasPwArgs backup $VaultDir --exclude '**/.ei_vault_ephemeral/**' --exclude '*.tmp-*' --tag 'ei-vault' --verbose
   if ($LASTEXITCODE -ne 0) {
-    Send-BackupStatus 'error' 'Lệnh restic backup vào NAS thất bại.' '' 'nas'
+    $PendingErrorDetail = 'Lệnh restic backup vào NAS thất bại.'
+    $PendingErrorTarget = 'nas'
     throw "restic backup vào NAS thất bại."
   }
 
-  $snapJson = & restic -r $RepoNas snapshots --tag 'ei-vault' --latest 1 --json | ConvertFrom-Json
+  $snapJson = & restic -r $RepoNas @NasPwArgs snapshots --tag 'ei-vault' --latest 1 --json | ConvertFrom-Json
   if ($snapJson -and $snapJson.Count -gt 0) { $SnapshotId = [string]$snapJson[0].short_id }
 
+  # Gia hạn đồng bộ lần cuối ngay sau restic backup để phát hiện trường hợp máy chủ khởi động lại giữa chừng
+  try {
+    $finalRenewBody = @{ lockId = $LockId; ttlSeconds = $TtlSec } | ConvertTo-Json -Compress
+    Invoke-RestMethod -Method Post -Uri "$ServerUrl/api/admin/storage/write-lock/renew" -Headers $Headers -Body $finalRenewBody -TimeoutSec 10 | Out-Null
+  } catch {
+    $PendingErrorDetail = "Gia hạn khóa ghi cuối cùng ngay sau restic backup thất bại (có thể máy chủ đã khởi động lại hoặc TTL hết hạn) — bản $SnapshotId KHÔNG đạt."
+    $PendingErrorTarget = 'nas'
+    throw "Xác nhận khóa ghi lần cuối thất bại — đánh dấu bản sao lưu KHÔNG đạt."
+  }
+
   if (Test-Path -LiteralPath $RenewFailedFlag) {
-    Send-BackupStatus 'error' "Khóa ghi hết hạn hoặc gia hạn thất bại trong lúc sao lưu — bản $SnapshotId KHÔNG đạt tính nhất quán." $SnapshotId 'nas'
+    $PendingErrorDetail = "Khóa ghi hết hạn hoặc gia hạn thất bại trong lúc sao lưu — bản $SnapshotId KHÔNG đạt tính nhất quán."
+    $PendingErrorTarget = 'nas'
     throw "Khóa ghi mất hiệu lực giữa chừng — đánh dấu bản sao lưu KHÔNG đạt."
   }
 } finally {
   Write-Host "[3/5] Mở khóa ghi tạm ngay lập tức..."
   Release-VaultLock
   Remove-Item -LiteralPath $RenewFailedFlag -Force -ErrorAction SilentlyContinue
+  if ($PendingErrorDetail) {
+    Send-BackupStatus 'error' $PendingErrorDetail $SnapshotId $PendingErrorTarget
+  }
 }
 
 Write-Host "[4/5] Đẩy snapshot $SnapshotId từ NAS lên đám mây bằng restic copy..."

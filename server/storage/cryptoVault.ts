@@ -7,7 +7,10 @@ import {
   scryptSync,
 } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
+import dotenv from 'dotenv';
 
 const ENVELOPE_MAGIC = Buffer.from('EIV1', 'ascii');
 const BACKUP_MAGIC = Buffer.from('EIB1', 'ascii');
@@ -113,11 +116,39 @@ export function resolveMasterKeyFromEnv(
     };
   }
 
+  const rawLegacyFlag = (env.ALLOW_LEGACY_PASSPHRASE_KEY || '').trim();
+  const legacyFlagHint =
+    rawLegacyFlag && rawLegacyFlag !== 'false'
+      ? " (Lưu ý: biến ALLOW_LEGACY_PASSPHRASE_KEY hiện đang có giá trị khác 'true' nên chưa được bật — hãy sửa thành đúng 'true' hoặc xóa biến này trong Secrets.)"
+      : '';
+
   throw new VaultStartupError(
     'VAULT_MASTER_KEY không đúng định dạng khóa 32 byte (base64 chuẩn 44 ký tự hoặc hex 64 ký tự). ' +
       'Hệ thống đã dừng để tránh nhận nhầm khóa gõ thiếu ký tự hoặc mật khẩu yếu. ' +
-      'Nếu cần mở dữ liệu cũ từng mã hóa bằng mật khẩu, hãy đặt tạm ALLOW_LEGACY_PASSPHRASE_KEY=true.',
+      'Nếu cần mở dữ liệu cũ từng mã hóa bằng mật khẩu, hãy đặt tạm ALLOW_LEGACY_PASSPHRASE_KEY=true.' +
+      legacyFlagHint,
   );
+}
+
+// Strictly non-production preview safeguard: if the host Secrets UI accidentally holds a
+// non-boolean value (neither 'true' nor 'false') for ALLOW_LEGACY_PASSPHRASE_KEY, defer to
+// the local gitignored .env file when it explicitly enables legacy migration. Never runs in
+// production and never overrides an explicit 'false'.
+if (process.env.NODE_ENV !== 'production') {
+  const rawHostLegacy = (process.env.ALLOW_LEGACY_PASSPHRASE_KEY || '').trim();
+  if (rawHostLegacy && rawHostLegacy !== 'true' && rawHostLegacy !== 'false') {
+    const localEnvPath = path.resolve(process.cwd(), '.env');
+    if (fs.existsSync(localEnvPath)) {
+      const parsedLocalEnv = dotenv.parse(fs.readFileSync(localEnvPath, 'utf8'));
+      if (parsedLocalEnv.ALLOW_LEGACY_PASSPHRASE_KEY === 'true') {
+        console.warn(
+          '[vault] CẢNH BÁO (chỉ preview): biến ALLOW_LEGACY_PASSPHRASE_KEY trong Secrets đang chứa giá trị không phải true/false. ' +
+            'Tạm dùng ALLOW_LEGACY_PASSPHRASE_KEY=true từ file .env cục bộ để mở khóa cũ; hãy sửa lại giá trị trong Secrets hoặc nâng cấp VAULT_MASTER_KEY lên 32 byte Base64/Hex.',
+        );
+        process.env.ALLOW_LEGACY_PASSPHRASE_KEY = 'true';
+      }
+    }
+  }
 }
 
 const resolvedKey = resolveMasterKeyFromEnv(process.env);

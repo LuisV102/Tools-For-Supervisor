@@ -150,6 +150,12 @@ export interface StorageAdapter {
 
   loadAuditEntries(): ChainedAuditEntry[];
   saveAuditEntries(entries: ChainedAuditEntry[]): void;
+  archiveAuditBatch(entries: ChainedAuditEntry[]): string | null;
+  commitTransactionalState(input: {
+    structuredWrites: Array<{ domain: string; value: unknown }>;
+    structuredDeletes?: string[];
+    auditEntries?: ChainedAuditEntry[];
+  }): void;
   rotateAuditEntries(maxAgeDays?: number): {
     archivedCount: number;
     remainingCount: number;
@@ -633,16 +639,8 @@ export class LocalEncryptedStorageAdapter implements StorageAdapter {
   public readStructured<T>(domain: string): T | null {
     const filePath = this.getStructuredPath(domain);
     if (!fs.existsSync(filePath)) return null;
-    try {
-      const envelope = fs.readFileSync(filePath);
-      return decryptJson<T>(envelope);
-    } catch (err) {
-      if (err instanceof VaultDecryptError) {
-        console.warn(`[storage] Skipped unreadable structured domain "${domain}": ${err.message}`);
-        return null;
-      }
-      throw err;
-    }
+    const envelope = fs.readFileSync(filePath);
+    return decryptJson<T>(envelope);
   }
 
   public writeStructured(domain: string, value: unknown): void {
@@ -841,22 +839,104 @@ export class LocalEncryptedStorageAdapter implements StorageAdapter {
   public loadAuditEntries(): ChainedAuditEntry[] {
     const filePath = this.getAuditFilePath();
     if (!fs.existsSync(filePath)) return [];
-    try {
-      const data = decryptJson<ChainedAuditEntry[]>(fs.readFileSync(filePath));
-      return Array.isArray(data) ? data : [];
-    } catch (err) {
-      if (err instanceof VaultDecryptError) {
-        console.warn(`[storage] Skipped unreadable audit log: ${err.message}`);
-        return [];
-      }
-      throw err;
-    }
+    const data = decryptJson<ChainedAuditEntry[]>(fs.readFileSync(filePath));
+    return Array.isArray(data) ? data : [];
   }
 
   public saveAuditEntries(entries: ChainedAuditEntry[]): void {
     const filePath = this.getAuditFilePath();
     atomicWriteFile(filePath, encryptJson(entries));
     this.lastSavedAt = new Date().toISOString();
+  }
+
+  public archiveAuditBatch(entries: ChainedAuditEntry[]): string | null {
+    if (entries.length === 0) return null;
+    const monthTag = new Date().toISOString().slice(0, 7);
+    const archiveName = `audit_${monthTag}_${randomBytes(3).toString('hex')}.jsonl.gz.enc`;
+    const archivePath = safeJoin(this.archiveDir, archiveName);
+    const jsonl = entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
+    const compressed = gzipSync(Buffer.from(jsonl, 'utf8'));
+    atomicWriteFile(archivePath, encryptBuffer(compressed));
+    this.lastSavedAt = new Date().toISOString();
+    return archiveName;
+  }
+
+  public commitTransactionalState(input: {
+    structuredWrites: Array<{ domain: string; value: unknown }>;
+    structuredDeletes?: string[];
+    auditEntries?: ChainedAuditEntry[];
+  }): void {
+    // 1. Validate paths and pre-encrypt every payload in memory before touching disk.
+    const plannedWrites: Array<{ filePath: string; buffer: Buffer }> = [];
+    const plannedPaths = new Set<string>();
+    for (const item of input.structuredWrites) {
+      const filePath = this.getStructuredPath(item.domain);
+      plannedWrites.push({ filePath, buffer: encryptJson(item.value) });
+      plannedPaths.add(filePath);
+    }
+
+    const plannedDeletes: string[] = [];
+    for (const domain of input.structuredDeletes || []) {
+      const filePath = this.getStructuredPath(domain);
+      if (!plannedPaths.has(filePath)) {
+        plannedDeletes.push(filePath);
+        plannedPaths.add(filePath);
+      }
+    }
+
+    let plannedAuditWrite: { filePath: string; buffer: Buffer } | null = null;
+    if (input.auditEntries !== undefined) {
+      const auditPath = this.getAuditFilePath();
+      plannedAuditWrite = { filePath: auditPath, buffer: encryptJson(input.auditEntries) };
+      plannedPaths.add(auditPath);
+    }
+
+    // 2. Snapshot prior bytes (or null if file did not exist) for byte-for-byte rollback.
+    const snapshots = new Map<string, Buffer | null>();
+    for (const filePath of plannedPaths) {
+      snapshots.set(filePath, fs.existsSync(filePath) ? fs.readFileSync(filePath) : null);
+    }
+    const prevLastSavedAt = this.lastSavedAt;
+    const touchedPaths: string[] = [];
+
+    try {
+      for (const item of plannedWrites) {
+        touchedPaths.push(item.filePath);
+        atomicWriteFile(item.filePath, item.buffer);
+      }
+      if (plannedAuditWrite) {
+        touchedPaths.push(plannedAuditWrite.filePath);
+        atomicWriteFile(plannedAuditWrite.filePath, plannedAuditWrite.buffer);
+      }
+      for (const deletePath of plannedDeletes) {
+        if (fs.existsSync(deletePath)) {
+          touchedPaths.push(deletePath);
+          fs.unlinkSync(deletePath);
+        }
+      }
+      this.lastSavedAt = new Date().toISOString();
+    } catch (err) {
+      // 3. Roll back every touched file to its exact prior state (and unlink newly created ones).
+      for (const filePath of touchedPaths.reverse()) {
+        const previous = snapshots.get(filePath);
+        try {
+          if (previous === null || previous === undefined) {
+            if (fs.existsSync(filePath)) {
+              fs.unlinkSync(filePath);
+            }
+          } else {
+            atomicWriteFile(filePath, previous);
+          }
+        } catch (rollbackErr) {
+          console.error(
+            `[storage] Rollback failed for "${filePath}":`,
+            rollbackErr instanceof Error ? rollbackErr.message : rollbackErr,
+          );
+        }
+      }
+      this.lastSavedAt = prevLastSavedAt;
+      throw err;
+    }
   }
 
   public rotateAuditEntries(maxAgeDays = HOT_AUDIT_RETENTION_DAYS): {
@@ -883,17 +963,12 @@ export class LocalEncryptedStorageAdapter implements StorageAdapter {
       return { archivedCount: 0, remainingCount: remaining.length, archiveFile: null };
     }
 
-    const monthTag = new Date().toISOString().slice(0, 7);
-    const archiveName = `audit_${monthTag}_${randomBytes(3).toString('hex')}.jsonl.gz.enc`;
-    const archivePath = safeJoin(this.archiveDir, archiveName);
-    const jsonl = toArchive.map((e) => JSON.stringify(e)).join('\n') + '\n';
-    const compressed = gzipSync(Buffer.from(jsonl, 'utf8'));
-    atomicWriteFile(archivePath, encryptBuffer(compressed));
+    const archiveFile = this.archiveAuditBatch(toArchive);
     this.saveAuditEntries(remaining);
     return {
       archivedCount: toArchive.length,
       remainingCount: remaining.length,
-      archiveFile: archiveName,
+      archiveFile,
     };
   }
 
